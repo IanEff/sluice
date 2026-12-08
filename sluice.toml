@@ -1,0 +1,7 @@
+model = "gemini-4-neon"
+base  = "main"
+verify = ["go", "test", "-race", "./..."]
+max_floor_only_lines = 80
+max_floor_only_files = 3
+always_review = ["cmd/**"]
+packet_budget_bytes = 65536
