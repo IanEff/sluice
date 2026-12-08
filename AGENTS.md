@@ -19,7 +19,7 @@ Operating contract, architectural invariants, and Go house rules for `sluice`. E
 
 ## 2. Architecture, invariants, and verification
 
-`sluice` separates scrutiny sizing from readiness gating (Jambor, *Agentic Reliability Engineering*, ch. 8): `Shape` maps diff size and touched paths to a scrutiny band, while `Decide` evaluates readiness as a strict conjunction where any single failure vetoes. Architectural rules live as `go test` conformance checks in `internal/architecture` (following `kojah/gohawk`), and external processes (`git`, verify commands) split into pure parsers and thin runners (Arundel, *The Power of Go: Tools*, ch. 7).
+`sluice` separates scrutiny sizing from readiness gating (*Agentic Reliability Engineering*, ch. 8): `Shape` maps diff size and touched paths to a scrutiny band, while `Decide` evaluates readiness as a strict conjunction where any single failure vetoes. Architectural rules live as `go test` conformance checks in `internal/architecture` (following `kojah/gohawk`), and external processes (`git`, verify commands) split into pure parsers and thin runners (*The Power of Go: Tools*, `bitfield/tpg-tools`, ch. 7).
 
 ### CLI exit contract
 

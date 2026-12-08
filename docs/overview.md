@@ -1,101 +1,77 @@
-# sluice: what it does, in one run
+# sluice: overview
 
-`sluice check` answers one question about a branch: is it ready to merge? It is a merge gate with one model call inside it, and the model can't pass a change the tests failed.
+`sluice check` is a pre-PR / pre-merge CLI gate. You run it on a clean git branch with a one-line description of the task:
 
-Read this first. [design.md](design.md) has the package boundaries and invariants, and [prior-art.md](prior-art.md) has where each idea came from.
+```bash
+sluice check -task "reject stale lease renewals when request epoch is older than current"
+```
 
-## The two checks
+It runs the repository's test command (`verify` in `sluice.toml`) and, when the diff is large enough or touches a high-risk path, sends a bounded, line-numbered diff packet to `gemini-4-neon` in a single tool-less API call.
 
-A branch passes when both of these hold:
+## Sample terminal output
 
-1. **The floor is green.** sluice runs the repo's verify command (`go test -race ./...` in this repo's `sluice.toml`) and reads its exit status. A red floor ends the run.
-2. **No blocking finding survives.** When the diff is big enough or touches a risky path, sluice sends it to `gemini-4-neon` once and asks what's wrong with it. Any complaint that cites a line that isn't in the diff gets thrown out. One surviving blocking complaint vetoes the branch.
+### Passing small diff (`BandFloorOnly`, 0 model tokens)
 
-Small diffs skip the second check. With this repo's `sluice.toml`, "small" means under 80 changed lines and under 3 files, with nothing under `cmd/**`.
+```text
+PASS  sluice check (band: floor_only, base: a1b2c3d, head: f4e5d6c)
+Floor:  PASS (1.42s) — go test -race ./...
+Review: skipped (18 changed lines across 2 files < 80 lines / 3 files)
+Not checked:
+  - reviewer (band=floor_only)
+Record: .git/sluice/records/9f86d081884c7d65.json
+```
+
+### Vetoed diff (`BandReview`, 1 blocking finding kept, 1 hallucinated finding dropped)
+
+```text
+VETO  sluice check (band: review, model: gemini-4-neon, base: a1b2c3d, head: 89ab01c)
+Reason: blocking finding
+Floor:  PASS (2.18s) — go test -race ./...
+Flags:  1
+  - [loosened-test] internal/lease/renew_test.go:44 — TestRenew removed 1 t.Fatalf call while non-test .go changed
+
+Blocking findings (1):
+  1. internal/lease/renew.go:88
+     > if req.Epoch < cur.Epoch {
+     Task requires rejecting any epoch mismatch, not only older epochs; future epochs from an unverified token pass here.
+
+Notes (0) | Dropped by evidence filter (1: 1 quote_mismatch) | Tokens: 3412 in / 198 out / 640 thought
+Not checked:
+  - omitted (generated): api/v1/lease.pb.go
+  - tripwire blind spot (loosened-test): inspects changed *_test.go ASTs only; misses assertions loosened inside unchanged cross-file helpers
+Record: .git/sluice/records/4b227777d4dd1fc6.json
+```
 
 ## Exit codes
 
-| Code | Meaning |
-|---|---|
-| `0` | Pass |
-| `1` | Veto: red floor, or a kept blocking finding |
-| `2` | sluice couldn't run: dirty worktree, bad `sluice.toml`, a `*-latest` model name, no `GEMINI_API_KEY` when review is needed, or the API call failed |
+| Exit code | Meaning | Triggers |
+|---|---|---|
+| `0` | Gate passed | `Floor` passed AND zero kept blocking findings (or branch matched `never_branches`) |
+| `1` | Gate vetoed the code | `Floor` exited non-zero, OR at least one kept `Finding` has `Blocking == true` |
+| `2` | Harness refusal (`sluice` could not run) | Missing `-task`, dirty working tree, missing/invalid `sluice.toml`, empty or `*-latest` model ID, verify binary not found, missing `GEMINI_API_KEY` when `BandReview` runs, or Gemini API error |
 
-A `2` never becomes a `0` or a `1`. If sluice couldn't look, it says it couldn't look.
-
-## One run, top to bottom
-
-This is pseudo-code for orientation. Each comment names the type or function that does the step.
+## One run in 15 lines
 
 ```text
-policy   := read sluice.toml                          // Policy
-change   := read the git diff, merge-base..HEAD       // Change   (refuse a dirty tree → exit 2)
-floor    := run the verify command                    // FloorResult
-if floor is red:
-    verdict = veto; skip everything below             // nothing sent to Gemini, 0 tokens
-
-band := small diff and no risky paths?                // Shape → Band
-if band is floor-only:
-    verdict = pass; skip the model                    // note "reviewer (band=floor_only)"
-
-flags    := deterministic checks on the diff          // []Tripwire → []Flag (hints only)
-packet   := diff text with numbered HEAD lines        // BuildPacket → Packet
-findings := one call to gemini-4-neon, no tools       // Reviewer → []Finding
-kept     := drop findings citing lines that don't exist  // FilterEvidence
-verdict  := floor green AND no kept blocking finding  // Decide → Verdict
-
-save the whole run as JSON, print it, exit 0/1/2      // Record, RenderReport
+1. Load sluice.toml (or <git-common-dir>/sluice/sluice.toml) and validate Policy      -> failure exits 2
+2. Verify git working tree is clean, then snapshot merge-base..HEAD into Change       -> dirty tree exits 2
+3. Compute DiffHash = sha256(Policy + BaseSHA + HeadSHA + Task)
+4. If <git-common-dir>/sluice/records/<DiffHash>.json exists (and no -no-cache), print it and exit 0 or 1
+5. Shape(Change, Policy) -> BandSkipped | BandFloorOnly | BandReview
+6. If BandSkipped: record "all checks (never_branches)", print PASS, exit 0
+7. RunFloor(Policy.Verify) -> FloorResult                                             -> spawn error exits 2
+8. If !FloorResult.Green: save Record (veto: "floor red"), print VETO, exit 1         -> 0 model tokens
+9. If BandFloorOnly: save Record (pass, NotChecked: reviewer), print PASS, exit 0     -> 0 model tokens
+10. Run Tripwires on Change -> []Flag (hints + parent/head test excerpts; never veto)
+11. BuildPacket(Change, Policy, FloorResult, Flags) -> bounded Packet with L0001 line numbers
+12. Call Reviewer (gemini-4-neon, Tools: nil, JSON schema) -> raw []Finding + TokenUsage -> API error exits 2
+13. FilterEvidence(Change, raw) -> kept []Finding, dropped []DroppedFinding
+14. Decide(FloorResult, kept) -> Verdict (Pass = Floor.Green && 0 kept blocking findings)
+15. Save Record JSON, RenderReport(stdout, Record), exit 0 (Pass) or 1 (Veto)
 ```
 
-Every type name in the design docs maps to one line of that flow.
+## Where to go next
 
-## Glossary
-
-| Name | What it is | What it never does |
-|---|---|---|
-| `Policy` | `sluice.toml` parsed into a struct | Hold secrets, or accept an empty or `*-latest` model |
-| `Change` | The diff from `merge-base..HEAD`, plus the full text of each changed file at HEAD | Get built from a dirty worktree |
-| `FloorResult` | Did the verify command pass, plus the tail of its output | Call a model |
-| `Shape` / `Band` | Picks floor-only or review from the line count, file count, and `always_review` globs | Decide pass or fail |
-| `Tripwire` / `Flag` | A deterministic check, such as "this diff weakened an existing test." Its flags go into the packet as hints | Veto anything |
-| `Packet` | The prompt sent to Gemini: task line, floor summary, flags, and diff excerpts with HEAD line numbers (`L0088 \| + ...`) | Exceed `packet_budget_bytes`, or give the model tools |
-| `Finding` | One complaint from the model: path, line, quoted text, claim, and a `Blocking` bool | Get re-graded by sluice |
-| `FilterEvidence` | Keeps a finding only if its path is in the diff, its line exists at HEAD, and its quote matches that line | Drop a finding without recording why |
-| `Decide` / `Verdict` | The pass/fail rule | Look at token counts, flags, or the policy |
-| `Record` | Everything that happened in one run. It's saved as JSON and is the only thing the printed report reads | Disagree with what was printed |
-| `NotChecked` | The list in `Record` of what this run didn't look at | Get left out of the report |
-
-## What `decide.go` holds
-
-It holds `Decide` and nothing else. The rule fits in a dozen lines. This sketch shows the shape but isn't in the repo yet:
-
-```go
-func Decide(floor FloorResult, kept []Finding) Verdict {
-	if !floor.Green {
-		return Verdict{Pass: false, Reason: "floor red"}
-	}
-	for _, f := range kept {
-		if f.Blocking {
-			return Verdict{Pass: false, Reason: "blocking finding"}
-		}
-	}
-	return Verdict{Pass: true}
-}
-```
-
-`Decide` gets its own file so a test in `internal/architecture` can parse it and prove it never mentions `Reviewer`, `Policy`, `Flag`, or `TokenUsage` (invariant I-2 in [design.md](design.md)). Nothing outside those two arguments can tip a merge decision, and an architecture test checks that.
-
-## Why the code is split into packages
-
-Code that touches the outside world (git, child processes, the network) lives in small edge packages. The rules live in `internal/gate` and take plain structs, so they can be tested without a repo, a process, or an API key.
-
-| Package | Touches |
-|---|---|
-| `internal/gate` | Nothing. Stdlib only, all the rules above |
-| `internal/policy` | The filesystem, to read `sluice.toml` |
-| `internal/gitrepo` | `git` |
-| `internal/execfloor` | The verify command's process |
-| `internal/gemini` | The Gemini API, and is the only package that imports `google.golang.org/genai` |
-| `cmd` | Wires the rest together and picks the exit code |
-
-`internal/tripwire`, `internal/replay`, and `internal/architecture` come later. See [design.md](design.md) for the build order.
+- **[build-guide.md](build-guide.md)** — Start here when writing code. Walks slice by slice from the current files in this repo, naming every file, stdlib function, edge case, and test command.
+- **[design.md](design.md)** — Exact struct definitions, field tags, git commands, diff-numbering rules, prompt wire format, and JSON schemas.
+- **[prior-art.md](prior-art.md)** — Background on the projects and books behind the design.
