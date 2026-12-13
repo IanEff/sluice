@@ -146,18 +146,18 @@ func TestFileMaskAllows_RejectsTraversalAndInvalidPaths(t *testing.T) {
 	allowAll := orchestrator.FileMask{Allow: []string{"**"}}
 
 	cases := map[string]string{
-		"Allows when path is empty string returns false":            "",
-		"Allows when path is whitespace only returns false":         "   ",
-		"Allows when path is repo root dot returns false":           ".",
-		"Allows when path has leading dot-slash returns false":      "./internal/mask.go",
-		"Allows when path has interior dot segment returns false":   "internal/./mask.go",
-		"Allows when path escapes root with dotdot returns false":   "../secret.txt",
+		"Allows when path is empty string returns false":               "",
+		"Allows when path is whitespace only returns false":            "   ",
+		"Allows when path is repo root dot returns false":              ".",
+		"Allows when path has leading dot-slash returns false":         "./internal/mask.go",
+		"Allows when path has interior dot segment returns false":      "internal/./mask.go",
+		"Allows when path escapes root with dotdot returns false":      "../secret.txt",
 		"Allows when path has interior dotdot traversal returns false": "internal/../../.git/config",
-		"Allows when path is absolute unix path returns false":      "/etc/passwd",
-		"Allows when path has trailing slash returns false":         "internal/",
-		"Allows when path has double slash returns false":           "internal//mask.go",
-		"Allows when path uses backslash traversal returns false":   `..\secret.txt`,
-		"Allows when path uses backslash separators returns false":  `internal\orchestrator\mask.go`,
+		"Allows when path is absolute unix path returns false":         "/etc/passwd",
+		"Allows when path has trailing slash returns false":            "internal/",
+		"Allows when path has double slash returns false":              "internal//mask.go",
+		"Allows when path uses backslash traversal returns false":      `..\secret.txt`,
+		"Allows when path uses backslash separators returns false":     `internal\orchestrator\mask.go`,
 	}
 
 	for name, relPath := range cases {
@@ -193,9 +193,9 @@ func TestWriterMask(t *testing.T) {
 	})
 
 	denied := map[string]string{
-		"WriterMask when checking protected glob returns false":   ".github/workflows/ci.yml",
-		"WriterMask when checking protected file returns false":   "AGENTS.md",
-		"WriterMask when checking .git metadata returns false":    ".git/config",
+		"WriterMask when checking protected glob returns false":     ".github/workflows/ci.yml",
+		"WriterMask when checking protected file returns false":     "AGENTS.md",
+		"WriterMask when checking .git metadata returns false":      ".git/config",
 		"WriterMask when checking path outside Allow returns false": "cmd/sluice/main.go",
 	}
 
@@ -226,6 +226,58 @@ func TestReviewerMask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got.Allows(relPath) {
 				t.Errorf("ReviewerMask().Allows(%q) = true, want false", relPath)
+			}
+		})
+	}
+}
+
+func TestTestOnlyMask(t *testing.T) {
+	mask := orchestrator.TestOnlyMask([]string{".github/**"})
+
+	allowed := map[string]string{
+		"TestOnlyMask allows root _test.go file":           "mask_test.go",
+		"TestOnlyMask allows nested _test.go file":         "internal/orchestrator/mask_test.go",
+		"TestOnlyMask allows nested testdata fixture file": "internal/orchestrator/testdata/case.txtar",
+	}
+	for name, relPath := range allowed {
+		t.Run(name, func(t *testing.T) {
+			if !mask.Allows(relPath) {
+				t.Errorf("TestOnlyMask.Allows(%q) = false, want true", relPath)
+			}
+		})
+	}
+
+	denied := map[string]string{
+		"TestOnlyMask denies production Go source file": "internal/orchestrator/mask.go",
+		"TestOnlyMask denies protected workflow test":   ".github/workflows/ci_test.go",
+		"TestOnlyMask denies .git metadata":             ".git/config",
+	}
+	for name, relPath := range denied {
+		t.Run(name, func(t *testing.T) {
+			if mask.Allows(relPath) {
+				t.Errorf("TestOnlyMask.Allows(%q) = true, want false", relPath)
+			}
+		})
+	}
+}
+
+func TestImplOnlyMask(t *testing.T) {
+	mask := orchestrator.ImplOnlyMask([]string{"**"}, []string{".github/**"})
+
+	if !mask.Allows("internal/orchestrator/mask.go") {
+		t.Errorf("ImplOnlyMask.Allows(%q) = false, want true", "internal/orchestrator/mask.go")
+	}
+
+	denied := map[string]string{
+		"ImplOnlyMask denies root _test.go file":      "mask_test.go",
+		"ImplOnlyMask denies nested _test.go file":    "internal/orchestrator/mask_test.go",
+		"ImplOnlyMask denies protected workflow file": ".github/workflows/ci.yml",
+		"ImplOnlyMask denies .git metadata":           ".git/config",
+	}
+	for name, relPath := range denied {
+		t.Run(name, func(t *testing.T) {
+			if mask.Allows(relPath) {
+				t.Errorf("ImplOnlyMask.Allows(%q) = true, want false", relPath)
 			}
 		})
 	}

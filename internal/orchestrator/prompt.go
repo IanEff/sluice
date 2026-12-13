@@ -49,20 +49,19 @@ func BuildWriterPrompt(task Task, mask FileMask, docs []SteeringDoc, attempt int
 		fmt.Fprintf(&b, "\n## Steering: %s\n\n%s\n", doc.Path, strings.TrimSpace(doc.Content))
 	}
 
-	if prev != nil {
-		b.WriteString("\n## Previous Attempt Failure\n")
-		if prev.Verify != nil && !prev.Verify.Passed {
-			fmt.Fprintf(&b, "Verify failed (exit %d): %s\n\n%s\n",
-				prev.Verify.ExitCode,
-				strings.Join(prev.Verify.Command, " "),
-				strings.TrimSpace(prev.Verify.OutputTail),
-			)
+	if attempt > 1 && prev != nil {
+		fmt.Fprintf(&b, "\n=== REPAIR REQUIRED (ATTEMPT %d) ===\n", attempt)
+		if prev.Verify != nil && !prev.Verify.Green {
+			fmt.Fprintf(&b, "Verify failed:\n\n%s\n", strings.TrimSpace(prev.Verify.OutputTail))
 		}
-		if prev.Review != nil && len(prev.Review.Findings) > 0 {
+		if prev.Review != nil && len(prev.Review.Kept) > 0 {
 			b.WriteString("Reviewer findings:\n")
-			for _, f := range prev.Review.Findings {
-				fmt.Fprintf(&b, "- %s:%d [%s] %s (quote: %q)\n",
-					f.Path, f.Line, f.Severity, f.Message, f.Quote)
+			for _, f := range prev.Review.Kept {
+				if !f.Blocking {
+					continue
+				}
+				fmt.Fprintf(&b, "- %s:%d %s (quote: %q)\n",
+					f.Path, f.Line, f.Claim, f.Quote)
 			}
 		}
 	}
@@ -87,7 +86,7 @@ func BuildReviewerPrompt(task Task, baseSHA, headSHA string, docs []SteeringDoc)
 
 	b.WriteString("\n## Output Format\n")
 	b.WriteString("Respond with a single JSON object and no other text:\n")
-	b.WriteString(`{"verdict":"approve|revise","findings":[{"severity":"blocking|advisory","path":"...","line":1,"quote":"...","message":"..."}],"not_checked":["..."]}` + "\n")
+	b.WriteString(`{"verdict":"approve|revise","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}` + "\n")
 
 	return b.String()
 }

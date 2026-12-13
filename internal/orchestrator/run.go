@@ -1,29 +1,104 @@
 package orchestrator
 
-// AttemptRecord captures the checkpoint and verification outcomes of a single
-// write-verify-review cycle inside a run.
-type AttemptRecord struct {
-	Attempt int           `json:"attempt"`            // 1-based attempt number within the run
-	HeadSHA string        `json:"head_sha,omitempty"` // checkpoint commit SHA; empty before commit or after revert
-	Verify  *VerifyResult `json:"verify,omitempty"`   // nil when verification has not run
-	Review  *ReviewResult `json:"review,omitempty"`   // nil when review was skipped or has not run
+import "time"
+
+// RunStatus names the current lifecycle state of a [Run].
+type RunStatus string
+
+const (
+	StatusQueued     RunStatus = "queued"
+	StatusWriting    RunStatus = "writing"
+	StatusVerifying  RunStatus = "verifying"
+	StatusReviewing  RunStatus = "reviewing"
+	StatusNeedsHuman RunStatus = "needs_human"
+	StatusHalted     RunStatus = "halted"
+	StatusLanded     RunStatus = "landed"
+	StatusDropped    RunStatus = "dropped"
+)
+
+// IsTerminalForRun reports whether s stops an Engine run loop.
+func (s RunStatus) IsTerminalForRun() bool {
+	return s == StatusNeedsHuman || s == StatusHalted || s == StatusLanded || s == StatusDropped
 }
 
-// VerifyResult records the outcome of running the deterministic verify floor
-// for one attempt. When Passed is false, Command, ExitCode, and OutputTail
-// describe the first command that failed.
+// HaltKind classifies why a run stopped in [StatusHalted] so the CLI can map
+// code or policy vetoes to exit 1 and infrastructure failures to exit 2.
+type HaltKind string
+
+const (
+	HaltCode  HaltKind = "code"  // maps to CLI exit 1 (verify/review exhausted, mask violation, empty diff)
+	HaltInfra HaltKind = "infra" // maps to CLI exit 2 (CLI binary error, timeout, malformed reviewer JSON)
+)
+
+// CommandResult records the exit status and timing of one verify command.
+type CommandResult struct {
+	Argv       []string `json:"argv"`
+	ExitCode   int      `json:"exit_code"`
+	DurationMS int64    `json:"duration_ms"`
+	TimedOut   bool     `json:"timed_out,omitempty"`
+}
+
+// VerifyResult records the deterministic verification floor outcome for one attempt.
 type VerifyResult struct {
-	Passed     bool     `json:"passed"`
-	Command    []string `json:"command,omitempty"`     // argv of the failing command; empty when Passed is true
-	ExitCode   int      `json:"exit_code,omitempty"`   // exit status of the failing command; 0 when Passed is true
-	OutputTail string   `json:"output_tail,omitempty"` // trailing combined output of the failing command, capped at 16 KiB
+	Green      bool            `json:"green"`
+	Commands   []CommandResult `json:"commands"`
+	OutputTail string          `json:"output_tail,omitempty"`
 }
 
-// ReviewResult records the parsed, citation-checked verdict from a cross-vendor
-// reviewer turn.
+// DropReason names why a reviewer finding failed worktree citation verification.
+type DropReason string
+
+const (
+	DropMissingFile   DropReason = "missing_file"
+	DropLineOOB       DropReason = "line_oob"
+	DropQuoteMismatch DropReason = "quote_mismatch"
+)
+
+// DroppedFinding pairs an unverified reviewer finding with the reason it was discarded.
+type DroppedFinding struct {
+	Finding Finding    `json:"finding"`
+	Reason  DropReason `json:"reason"`
+}
+
+// ReviewResult records the citation-checked outcome of one cross-vendor review turn.
 type ReviewResult struct {
-	Verdict         VerdictDecision `json:"verdict"`                    // [VerdictApprove] or [VerdictRevise]
-	Findings        []Finding       `json:"findings,omitempty"`         // findings whose citations matched the worktree
-	DroppedFindings []Finding       `json:"dropped_findings,omitempty"` // findings discarded after citation checks failed
-	NotChecked      []string        `json:"not_checked,omitempty"`      // checks or scopes the reviewer did not verify
+	Vendor     string           `json:"vendor"`
+	Model      string           `json:"model"`
+	Decision   VerdictDecision  `json:"decision"`
+	Kept       []Finding        `json:"kept,omitempty"`
+	Dropped    []DroppedFinding `json:"dropped,omitempty"`
+	DurationMS int64            `json:"duration_ms"`
+}
+
+// AttemptRecord captures the checkpoint and verification outcomes of one
+// write-verify-review cycle inside a [Run].
+type AttemptRecord struct {
+	Number         int           `json:"number"`
+	CommitSHA      string        `json:"commit_sha,omitempty"`
+	ChangedFiles   []string      `json:"changed_files,omitempty"`
+	MaskViolations []string      `json:"mask_violations,omitempty"`
+	Verify         *VerifyResult `json:"verify,omitempty"`
+	Review         *ReviewResult `json:"review,omitempty"`
+}
+
+// Run is the canonical persisted state of one orchestrated task, written
+// atomically to run.json after every state transition.
+type Run struct {
+	SchemaVersion int             `json:"schema_version"` // 1
+	ID            string          `json:"id"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	Status        RunStatus       `json:"status"`
+	LastStage     RunStatus       `json:"last_stage,omitempty"` // stage active when StatusHalted occurred (for Resume)
+	HaltKind      HaltKind        `json:"halt_kind,omitempty"`
+	HaltReason    string          `json:"halt_reason,omitempty"`
+	Config        Config          `json:"config"`
+	Task          Task            `json:"task"`
+	Branch        string          `json:"branch"`
+	WorktreeDir   string          `json:"worktree_dir"`
+	BaseSHA       string          `json:"base_sha"`
+	HeadSHA       string          `json:"head_sha"`
+	Attempt       int             `json:"attempt"`
+	Attempts      []AttemptRecord `json:"attempts"`
+	NotChecked    []string        `json:"not_checked"` // initialized to []string{} so JSON encodes [] rather than null
 }

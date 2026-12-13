@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -20,7 +21,7 @@ type AgentPin struct {
 	Binary string `toml:"binary,omitempty" json:"binary,omitempty"`
 }
 
-func (p *AgentPin) Validate(role string) error {
+func (p AgentPin) Validate(role string) error {
 	vendor := strings.ToLower(strings.TrimSpace(p.Vendor))
 	switch vendor {
 	case "claude", "codex", "gemini", "fake":
@@ -35,7 +36,7 @@ func (p *AgentPin) Validate(role string) error {
 		lower == "latest",
 		strings.HasSuffix(lower, "-latest"),
 		strings.HasSuffix(lower, ":latest"),
-		lower == "opus" || lower == "sonnet" || lower == "haiku" || lower == "default" || lower == "auto":
+		lower == "opus" || lower == "sonnet" || lower == "haiku" || lower == "pro" || lower == "flash" || lower == "default" || lower == "auto":
 		return fmt.Errorf("%s model %q: %w", role, p.Model, ErrUnpinnedModel)
 	}
 
@@ -61,9 +62,16 @@ func (c Config) WithDefaults() Config {
 	}
 	if len(c.SteeringFiles) == 0 {
 		c.SteeringFiles = []string{"AGENTS.md", "docs/rejected.md"}
+	} else {
+		c.SteeringFiles = slices.Clone(c.SteeringFiles)
 	}
 	if len(c.ProtectedPaths) == 0 {
 		c.ProtectedPaths = []string{".git/**", ".github/**", "sluice.toml"}
+	} else {
+		c.ProtectedPaths = slices.Clone(c.ProtectedPaths)
+		if !slices.Contains(c.ProtectedPaths, ".git/**") {
+			c.ProtectedPaths = append(c.ProtectedPaths, ".git/**")
+		}
 	}
 	if c.MaxAttempts == 0 {
 		c.MaxAttempts = 2
@@ -78,6 +86,12 @@ func (c Config) WithDefaults() Config {
 }
 
 func (c Config) Validate() error {
+	if err := c.Writer.Validate("writer"); err != nil {
+		return err
+	}
+	if err := c.Reviewer.Validate("reviewer"); err != nil {
+		return err
+	}
 	if !c.AllowSameVendor && strings.EqualFold(c.Writer.Vendor, c.Reviewer.Vendor) {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, ErrSameVendor)
 	}
@@ -117,11 +131,10 @@ func (t Task) WithDefaults() Task {
 }
 
 // Validate reports whether t satisfies all required fields and boundary rules,
-// wrapping [ErrInvalidTask] on failure. ID must be a single path- and
-// git-branch-safe identifier (starting with an ASCII letter or digit, using
-// only ASCII letters, digits, '.', '_', or '-', with no ".." and no trailing
-// '.'). Goal and AllowedPaths must be non-empty, and every AllowedPaths glob
-// must have valid [path.Match] segment syntax.
+// wrapping [ErrInvalidTask] on failure. ID must match [a-z0-9][a-z0-9-_]{0,63}
+// because it is used in branch names (sluice/<id>) and run directory paths.
+// Goal and AllowedPaths must be non-empty, and every AllowedPaths glob must
+// have valid [path.Match] segment syntax.
 func (t Task) Validate() error {
 	if !isValidTaskID(t.ID) {
 		return fmt.Errorf("task id %q: %w", t.ID, ErrInvalidTask)
@@ -141,16 +154,16 @@ func (t Task) Validate() error {
 }
 
 func isValidTaskID(id string) bool {
-	if id == "" || strings.Contains(id, "..") || strings.HasSuffix(id, ".") {
+	if id == "" || len(id) > 64 {
 		return false
 	}
 	for i := range len(id) {
 		b := id[i]
-		isAlphaNum := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+		isAlphaNum := (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 		if i == 0 && !isAlphaNum {
 			return false
 		}
-		if !isAlphaNum && b != '-' && b != '_' && b != '.' {
+		if !isAlphaNum && b != '-' && b != '_' {
 			return false
 		}
 	}
