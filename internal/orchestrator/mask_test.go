@@ -235,9 +235,9 @@ func TestTestOnlyMask(t *testing.T) {
 	mask := orchestrator.TestOnlyMask([]string{".github/**"})
 
 	allowed := map[string]string{
-		"TestOnlyMask allows root _test.go file":           "mask_test.go",
-		"TestOnlyMask allows nested _test.go file":         "internal/orchestrator/mask_test.go",
-		"TestOnlyMask allows nested testdata fixture file": "internal/orchestrator/testdata/case.txtar",
+		"TestOnlyMask when path is root _test.go returns true":           "mask_test.go",
+		"TestOnlyMask when path is nested _test.go returns true":         "internal/orchestrator/mask_test.go",
+		"TestOnlyMask when path is nested testdata fixture returns true": "internal/orchestrator/testdata/case.txtar",
 	}
 	for name, relPath := range allowed {
 		t.Run(name, func(t *testing.T) {
@@ -248,9 +248,9 @@ func TestTestOnlyMask(t *testing.T) {
 	}
 
 	denied := map[string]string{
-		"TestOnlyMask denies production Go source file": "internal/orchestrator/mask.go",
-		"TestOnlyMask denies protected workflow test":   ".github/workflows/ci_test.go",
-		"TestOnlyMask denies .git metadata":             ".git/config",
+		"TestOnlyMask when path is production Go source returns false":    "internal/orchestrator/mask.go",
+		"TestOnlyMask when path is protected workflow test returns false": ".github/workflows/ci_test.go",
+		"TestOnlyMask when path is .git metadata returns false":           ".git/config",
 	}
 	for name, relPath := range denied {
 		t.Run(name, func(t *testing.T) {
@@ -264,15 +264,17 @@ func TestTestOnlyMask(t *testing.T) {
 func TestImplOnlyMask(t *testing.T) {
 	mask := orchestrator.ImplOnlyMask([]string{"**"}, []string{".github/**"})
 
-	if !mask.Allows("internal/orchestrator/mask.go") {
-		t.Errorf("ImplOnlyMask.Allows(%q) = false, want true", "internal/orchestrator/mask.go")
-	}
+	t.Run("ImplOnlyMask when path is production Go source returns true", func(t *testing.T) {
+		if !mask.Allows("internal/orchestrator/mask.go") {
+			t.Errorf("ImplOnlyMask.Allows(%q) = false, want true", "internal/orchestrator/mask.go")
+		}
+	})
 
 	denied := map[string]string{
-		"ImplOnlyMask denies root _test.go file":      "mask_test.go",
-		"ImplOnlyMask denies nested _test.go file":    "internal/orchestrator/mask_test.go",
-		"ImplOnlyMask denies protected workflow file": ".github/workflows/ci.yml",
-		"ImplOnlyMask denies .git metadata":           ".git/config",
+		"ImplOnlyMask when path is root _test.go returns false":      "mask_test.go",
+		"ImplOnlyMask when path is nested _test.go returns false":    "internal/orchestrator/mask_test.go",
+		"ImplOnlyMask when path is protected workflow returns false": ".github/workflows/ci.yml",
+		"ImplOnlyMask when path is .git metadata returns false":      ".git/config",
 	}
 	for name, relPath := range denied {
 		t.Run(name, func(t *testing.T) {
