@@ -22,6 +22,7 @@ type Engine struct {
 	Verifier  Verifier         // required; runs the deterministic verify floor
 	Agents    VendorCLI        // required; invokes pinned writer and reviewer CLIs
 	Now       func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
+	OnStep    func(Run)        // optional observer invoked synchronously after each persisted transition; nil disables notifications
 }
 
 // StartNew validates cfg and task (after applying defaults), persists a new
@@ -82,6 +83,7 @@ func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, erro
 	if err := e.Store.Save(ctx, run); err != nil {
 		return Run{}, err
 	}
+	e.notifyStep(run)
 	return e.RunUntilStop(ctx, run)
 }
 
@@ -92,6 +94,18 @@ func (e *Engine) now() time.Time {
 	return time.Now().UTC()
 }
 
+func (e *Engine) notifyStep(r Run) {
+	if e.OnStep == nil {
+		return
+	}
+	r.Attempts = slices.Clone(r.Attempts)
+	r.NotChecked = slices.Clone(r.NotChecked)
+	e.OnStep(r)
+}
+
+// RunUntilStop advances run one transition at a time via [Engine.Step],
+// saving to [Engine.Store] and invoking [Engine.OnStep] after each transition
+// until [RunStatus.IsTerminalForRun] reports true or ctx is canceled.
 func (e *Engine) RunUntilStop(ctx context.Context, run Run) (Run, error) {
 	for !run.Status.IsTerminalForRun() {
 		if err := ctx.Err(); err != nil {
@@ -104,10 +118,15 @@ func (e *Engine) RunUntilStop(ctx context.Context, run Run) (Run, error) {
 		if err := e.Store.Save(ctx, run); err != nil {
 			return run, err
 		}
+		e.notifyStep(run)
 	}
 	return run, nil
 }
 
+// Step executes a single state transition on r in memory without persisting it.
+// Expected writer, verify, mask, and reviewer failures transition r to
+// [StatusHalted] and return nil; non-nil errors are returned only when ctx is
+// canceled or r is already in a terminal or unknown [RunStatus].
 func (e *Engine) Step(ctx context.Context, r *Run) error {
 	if err := ctx.Err(); err != nil {
 		return err
