@@ -1,10 +1,15 @@
+// Command sluice orchestrates coding-agent tasks inside isolated git worktrees,
+// enforces FileMask write boundaries and deterministic verification commands,
+// runs read-only cross-vendor review, and manages persisted run lifecycles.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,13 +31,19 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// run parses CLI arguments, executes the requested subcommand, and returns an
+// exit code matching the documented contract: 0 on completion or needs_human,
+// 1 on code or FileMask vetoes, and 2 on usage, config, backpressure, or
+// infrastructure failures.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: sluice <run|status|resume|land|drop> [flags]")
+		printMainHelp(stderr)
 		return 2
 	}
 
 	switch args[0] {
+	case "-h", "--help", "help":
+		return cmdHelp(args[1:], stdout, stderr)
 	case "run":
 		return cmdRun(ctx, args[1:], stdout, stderr)
 	case "status":
@@ -44,22 +55,50 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "drop":
 		return cmdDrop(ctx, args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "sluice: unknown subcommand %q\n", args[0])
+		fmt.Fprintf(stderr, "sluice: unknown subcommand %q\n\n", args[0])
+		printMainHelp(stderr)
 		return 2
 	}
 }
 
+func cmdHelp(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printMainHelp(stdout)
+		return 0
+	}
+	if len(args) > 1 {
+		fmt.Fprintln(stderr, "usage: sluice help [<command>]")
+		return 2
+	}
+	if !printCommandHelp(stdout, args[0]) {
+		fmt.Fprintf(stderr, "sluice help: unknown command %q\n", args[0])
+		return 2
+	}
+	return 0
+}
+
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+
 	taskPath := fs.String("task", "", "path to task TOML file (required)")
-	cfgOverride := fs.String("config", "", "path to sluice.toml (optional)")
-	repoDir := fs.String("repo", ".", "repository path")
+	cfgOverride := fs.String("config", "", "path to sluice.toml override")
+	repoDir := fs.String("repo", ".", "target git repository path")
+
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printCommandHelp(stdout, "run")
+			return 0
+		}
+		fmt.Fprintf(stderr, "sluice run: %v\n\n", err)
+		printCommandHelp(stderr, "run")
 		return 2
 	}
 	if strings.TrimSpace(*taskPath) == "" || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]")
+		fmt.Fprintln(stderr, "sluice run: -task <task.toml> is required and no positional arguments are accepted")
+		fmt.Fprintln(stderr)
+		printCommandHelp(stderr, "run")
 		return 2
 	}
 
@@ -89,10 +128,40 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return exitCodeForRun(r, err, stderr)
 }
 
-func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	id, repoDir, ok := parseIDFlag("resume", args, true, stderr)
-	if !ok {
+func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	id, repoDir, code, done := parseIDFlag("status", args, false, stdout, stderr)
+	if done {
+		return code
+	}
+	_, st, err := openEnv(ctx, repoDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice status: %v\n", err)
 		return 2
+	}
+
+	if id != "" {
+		r, err := st.Load(ctx, id)
+		if err != nil {
+			fmt.Fprintf(stderr, "sluice status: %v\n", err)
+			return 2
+		}
+		printRunDetail(stdout, r)
+		return 0
+	}
+
+	runs, err := st.List(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice status: %v\n", err)
+		return 2
+	}
+	printRunTable(stdout, runs)
+	return 0
+}
+
+func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	id, repoDir, code, done := parseIDFlag("resume", args, true, stdout, stderr)
+	if done {
+		return code
 	}
 	ws, st, err := openEnv(ctx, repoDir)
 	if err != nil {
@@ -119,6 +188,76 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 
 	r, err = eng.RunUntilStop(ctx, r)
 	return exitCodeForRun(r, err, stderr)
+}
+
+func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	id, repoDir, code, done := parseIDFlag("land", args, true, stdout, stderr)
+	if done {
+		return code
+	}
+	ws, st, err := openEnv(ctx, repoDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice land: %v\n", err)
+		return 2
+	}
+	r, err := st.Load(ctx, id)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice land: %v\n", err)
+		return 2
+	}
+	if r.Status != orchestrator.StatusNeedsHuman {
+		fmt.Fprintf(stderr, "sluice land: run %q has status %q, must be %q\n", id, r.Status, orchestrator.StatusNeedsHuman)
+		return 2
+	}
+	if r.WorktreeDir != "" {
+		if err := ws.Remove(ctx, r.WorktreeDir, false, r.Branch); err != nil {
+			fmt.Fprintf(stderr, "sluice land: %v\n", err)
+			return 2
+		}
+	}
+	r.Status = orchestrator.StatusLanded
+	r.UpdatedAt = time.Now().UTC()
+	if err := st.Save(ctx, r); err != nil {
+		fmt.Fprintf(stderr, "sluice land: %v\n", err)
+		return 2
+	}
+	fmt.Fprintf(stdout, "[%s] landed — branch %s @ %s ready to merge\n", r.ID, r.Branch, shortSHA(r.HeadSHA))
+	return 0
+}
+
+func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	id, repoDir, code, done := parseIDFlag("drop", args, true, stdout, stderr)
+	if done {
+		return code
+	}
+	ws, st, err := openEnv(ctx, repoDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+		return 2
+	}
+	r, err := st.Load(ctx, id)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+		return 2
+	}
+	if r.Status == orchestrator.StatusLanded || r.Status == orchestrator.StatusDropped {
+		fmt.Fprintf(stderr, "sluice drop: run %q is already %q\n", id, r.Status)
+		return 2
+	}
+	if r.WorktreeDir != "" {
+		if err := ws.Remove(ctx, r.WorktreeDir, true, r.Branch); err != nil {
+			fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+			return 2
+		}
+	}
+	r.Status = orchestrator.StatusDropped
+	r.UpdatedAt = time.Now().UTC()
+	if err := st.Save(ctx, r); err != nil {
+		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+		return 2
+	}
+	fmt.Fprintf(stdout, "[%s] dropped\n", r.ID)
+	return 0
 }
 
 func openEnv(ctx context.Context, repoDir string) (*workspace.Git, *store.Store, error) {
@@ -160,127 +299,34 @@ func exitCodeForRun(r orchestrator.Run, err error, stderr io.Writer) int {
 	}
 }
 
-func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	id, repoDir, ok := parseIDFlag("status", args, false, stderr)
-	if !ok {
-		return 2
-	}
-	_, st, err := openEnv(ctx, repoDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice status: %v\n", err)
-		return 2
-	}
-
-	if id != "" {
-		r, err := st.Load(ctx, id)
-		if err != nil {
-			fmt.Fprintf(stderr, "sluice status: %v\n", err)
-			return 2
-		}
-		printRunDetail(stdout, r)
-		return 0
-	}
-
-	runs, err := st.List(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice status: %v\n", err)
-		return 2
-	}
-	printRunTable(stdout, runs)
-	return 0
-}
-
-func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	id, repoDir, ok := parseIDFlag("land", args, true, stderr)
-	if !ok {
-		return 2
-	}
-	ws, st, err := openEnv(ctx, repoDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice land: %v\n", err)
-		return 2
-	}
-	r, err := st.Load(ctx, id)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice land: %v\n", err)
-		return 2
-	}
-	if r.Status != orchestrator.StatusNeedsHuman {
-		fmt.Fprintf(stderr, "sluice land: run %q has status %q, must be %q\n", id, r.Status, orchestrator.StatusNeedsHuman)
-		return 2
-	}
-	if r.WorktreeDir != "" {
-		if err := ws.Remove(ctx, r.WorktreeDir, false, r.Branch); err != nil {
-			fmt.Fprintf(stderr, "sluice land: %v\n", err)
-			return 2
-		}
-	}
-	r.Status = orchestrator.StatusLanded
-	r.UpdatedAt = time.Now().UTC()
-	if err := st.Save(ctx, r); err != nil {
-		fmt.Fprintf(stderr, "sluice land: %v\n", err)
-		return 2
-	}
-	fmt.Fprintf(stdout, "[%s] landed — branch %s @ %s ready to merge\n", r.ID, r.Branch, shortSHA(r.HeadSHA))
-	return 0
-}
-
-func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	id, repoDir, ok := parseIDFlag("drop", args, true, stderr)
-	if !ok {
-		return 2
-	}
-	ws, st, err := openEnv(ctx, repoDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
-		return 2
-	}
-	r, err := st.Load(ctx, id)
-	if err != nil {
-		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
-		return 2
-	}
-	if r.Status == orchestrator.StatusLanded || r.Status == orchestrator.StatusDropped {
-		fmt.Fprintf(stderr, "sluice drop: run %q is already %q\n", id, r.Status)
-		return 2
-	}
-	if r.WorktreeDir != "" {
-		if err := ws.Remove(ctx, r.WorktreeDir, true, r.Branch); err != nil {
-			fmt.Fprintf(stderr, "sluice drop: %v\n", err)
-			return 2
-		}
-	}
-	r.Status = orchestrator.StatusDropped
-	r.UpdatedAt = time.Now().UTC()
-	if err := st.Save(ctx, r); err != nil {
-		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
-		return 2
-	}
-	fmt.Fprintf(stdout, "[%s] dropped\n", r.ID)
-	return 0
-}
-
-func parseIDFlag(sub string, args []string, requireID bool, stderr io.Writer) (id, repoDir string, ok bool) {
+func parseIDFlag(sub string, args []string, requireID bool, stdout, stderr io.Writer) (id, repoDir string, exitCode int, done bool) {
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	repo := fs.String("repo", ".", "repository path")
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+
+	repo := fs.String("repo", ".", "target git repository path")
 	if err := fs.Parse(reorderFlags(args)); err != nil {
-		return "", "", false
+		if errors.Is(err, flag.ErrHelp) {
+			printCommandHelp(stdout, sub)
+			return "", "", 0, true
+		}
+		fmt.Fprintf(stderr, "sluice %s: %v\n\n", sub, err)
+		printCommandHelp(stderr, sub)
+		return "", "", 2, true
 	}
 	if (requireID && fs.NArg() != 1) || (!requireID && fs.NArg() > 1) {
-		if requireID {
-			fmt.Fprintf(stderr, "usage: sluice %s <id> [-repo <dir>]\n", sub)
-		} else {
-			fmt.Fprintf(stderr, "usage: sluice %s [<id>] [-repo <dir>]\n", sub)
-		}
-		return "", "", false
+		printCommandHelp(stderr, sub)
+		return "", "", 2, true
 	}
 	if fs.NArg() == 1 {
 		id = fs.Arg(0)
 	}
-	return id, *repo, true
+	return id, *repo, 0, false
 }
 
+// reorderFlags moves -repo/--repo and standalone flags ahead of positional
+// arguments so `sluice status <id> -repo <dir>` and `sluice status -repo <dir> <id>`
+// parse identically under stdlib flag.FlagSet.
 func reorderFlags(args []string) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -300,6 +346,120 @@ func reorderFlags(args []string) []string {
 		pos = append(pos, arg)
 	}
 	return append(flags, pos...)
+}
+
+func printMainHelp(w io.Writer) {
+	fmt.Fprint(w, `sluice — vendor-neutral coding-agent orchestrator
+
+Usage:
+  sluice <command> [flags]
+
+Commands:
+  run      Dispatch a task in an isolated git worktree through write, verify, and review
+  status   List all recorded runs or inspect one run's attempt history
+  resume   Retry a halted run from its last persisted checkpoint stage
+  land     Mark a needs_human run landed, remove its worktree, and keep branch sluice/<id>
+  drop     Discard a run, freeing its backpressure slot and deleting its worktree and branch
+  help     Show help for sluice or one command
+
+Configuration Lookup:
+  -config <path>, else <repo>/sluice.toml, else <git-common-dir>/sluice/sluice.toml.
+  Run records live at <git-common-dir>/sluice/runs/<id>/run.json.
+
+Exit Codes:
+  0  Run reached needs_human, or status / land / drop / help completed
+  1  Code or policy veto (verify or review failed at max_attempts, empty diff, or FileMask violation)
+  2  Harness or infrastructure refusal (bad flags/TOML, unpinned model, backpressure full, or CLI error)
+
+Run "sluice help <command>" or "sluice <command> -h" for command flags and examples.
+`)
+}
+
+func printCommandHelp(w io.Writer, sub string) bool {
+	switch sub {
+	case "run":
+		fmt.Fprint(w, `Usage:
+  sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]
+
+Dispatches a task in an isolated worktree (<git-common-dir>/sluice/worktrees/<id>)
+on branch sluice/<id>. Enforces FileMask write boundaries, runs Config.Verify
+commands sequentially, and invokes a read-only cross-vendor reviewer when verify
+passes. Refuses with exit 2 if runs in needs_human have reached max_needs_human.
+
+Flags:
+  -task <path>    Path to task TOML file defining id, goal, and allowed_paths (required)
+  -config <path>  Explicit path to sluice.toml (optional)
+  -repo <dir>     Path inside target git repository (default ".")
+
+Examples:
+  sluice run -task tasks/fix-parser.toml
+  sluice run -task task.toml -config ./sluice.toml -repo ~/projects/app
+`)
+	case "status":
+		fmt.Fprint(w, `Usage:
+  sluice status [<id>] [-repo <dir>]
+
+Prints a summary table of all recorded runs sorted by creation time, or prints
+the per-attempt commit, verify, citation-checked review, and halt details for <id>.
+
+Flags:
+  -repo <dir>     Path inside target git repository (default ".")
+
+Examples:
+  sluice status
+  sluice status fix-parser
+`)
+	case "resume":
+		fmt.Fprint(w, `Usage:
+  sluice resume <id> [-repo <dir>]
+
+Resets a halted run back to the stage where it stopped (queued, writing,
+verifying, or reviewing) and drives it until needs_human or halted. Worktrees
+are hard-reset to the last clean checkpoint SHA before a writing retry.
+
+Flags:
+  -repo <dir>     Path inside target git repository (default ".")
+
+Examples:
+  sluice resume fix-parser
+`)
+	case "land":
+		fmt.Fprint(w, `Usage:
+  sluice land <id> [-repo <dir>]
+
+Transitions a run from needs_human to landed, freeing one review backpressure
+slot and deleting the scratch worktree directory while leaving git branch
+sluice/<id> intact for merging or opening a pull request.
+
+Flags:
+  -repo <dir>     Path inside target git repository (default ".")
+
+Examples:
+  sluice land fix-parser
+`)
+	case "drop":
+		fmt.Fprint(w, `Usage:
+  sluice drop <id> [-repo <dir>]
+
+Transitions a run to dropped, freeing any occupied backpressure slot, removing
+the scratch worktree directory, and deleting git branch sluice/<id>.
+
+Flags:
+  -repo <dir>     Path inside target git repository (default ".")
+
+Examples:
+  sluice drop fix-parser
+`)
+	case "help":
+		fmt.Fprint(w, `Usage:
+  sluice help [<command>]
+
+Displays top-level usage or detailed documentation for one subcommand.
+`)
+	default:
+		return false
+	}
+	return true
 }
 
 func printStep(w io.Writer, r orchestrator.Run) {
@@ -350,7 +510,9 @@ func printRunTable(w io.Writer, runs []orchestrator.Run) {
 		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%s\t%s\t%s\n",
 			r.ID, r.Status, r.Attempt, r.Config.MaxAttempts, r.Branch, shortSHA(r.HeadSHA), detail)
 	}
-	_ = tw.Flush()
+	if err := tw.Flush(); err != nil {
+		slog.Warn("flush status table", "err", err)
+	}
 }
 
 func printRunDetail(w io.Writer, r orchestrator.Run) {
