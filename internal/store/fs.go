@@ -1,15 +1,19 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
-	file "google.golang.org/api/file/v1beta1"
 )
 
 type Store struct {
@@ -25,19 +29,24 @@ func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 		return ctx.Err()
 	}
 	if r.ID == "" {
-		return errors.New("run ID is required")
+		return fmt.Errorf("run id required: %w", orchestrator.ErrInvalidTask)
+	}
+	if err := validateID(r.ID); err != nil {
+		return err
 	}
 
-	dir := filepath.Join(s.rootDir, r.ID
+	dir := filepath.Join(s.rootDir, r.ID)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 
+	// Create and hot swap the temporary file
 	tempFile, err := os.CreateTemp(dir, "run-*.json.tmp")
 	if err != nil {
 		return err
 	}
 	tempName := tempFile.Name()
+
 	closed := false
 	committed := false
 	defer func() {
@@ -59,7 +68,7 @@ func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 		return fmt.Errorf("encode run %q: %w", r.ID, err)
 	}
 	closed = true
-	if err := file.Close(); err != nil {
+	if err := tempFile.Close(); err != nil {
 		return fmt.Errorf("close temp run file: %w", err)
 	}
 
@@ -68,14 +77,78 @@ func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 		return fmt.Errorf("commit run file %q: %w", r.ID, err)
 	}
 	committed = true
+
+	return nil
 }
 
 func (s *Store) Load(ctx context.Context, id string) (orchestrator.Run, error) {
-	//
-	return orchestrator.Run{}, nil
+	if ctx.Err() != nil {
+		return orchestrator.Run{}, ctx.Err()
+	}
+	if err := validateID(id); err != nil {
+		return orchestrator.Run{}, err
+	}
+
+	f, err := os.Open(filepath.Join(s.rootDir, id, "run.json"))
+	if err != nil {
+		return orchestrator.Run{}, fmt.Errorf("open run file %q: %w", id, err)
+	}
+	defer func() {
+		err := f.Close()
+		if err != nil {
+			slog.Warn("close run file", "id", id, "err", err)
+		}
+	}()
+
+	var r orchestrator.Run
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return orchestrator.Run{}, fmt.Errorf("decode run %q: %w", id, err)
+	}
+
+	return r, nil
 }
 
 func (s *Store) List(ctx context.Context) ([]orchestrator.Run, error) {
-	//
-	return nil, nil
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	entries, err := os.ReadDir(s.rootDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var runs []orchestrator.Run
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		r, err := s.Load(ctx, entry.Name())
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("read runs dir: %w", err)
+		}
+		runs = append(runs, r)
+
+	}
+
+	slices.SortFunc(runs, func(a, b orchestrator.Run) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+
+	return runs, nil
+}
+
+func validateID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("run id %q: %w", id, orchestrator.ErrInvalidTask)
+	}
+	return nil
 }
