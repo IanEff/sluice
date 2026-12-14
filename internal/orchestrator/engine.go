@@ -1,0 +1,383 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// ErrBackPressureFull is returned by [Engine.StartNew] when the count of runs
+// in [StatusNeedsHuman] has reached [Config.MaxNeedsHuman].
+var ErrBackPressureFull = errors.New("human review queue at capacity")
+
+// Engine advances a [Run] through its write-verify-review state machine,
+// persisting state after every transition until [RunStatus.IsTerminalForRun]
+// is true. It performs no git, subprocess, or disk I/O itself — all external
+// work goes through its four ports.
+type Engine struct {
+	Store     RunStore         // required; persists run.json after each transition
+	Workspace Workspace        // required; owns git worktrees, FileMask enforcement, and citations
+	Verifier  Verifier         // required; runs the deterministic verify floor
+	Agents    VendorCLI        // required; invokes pinned writer and reviewer CLIs
+	Now       func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
+}
+
+// StartNew validates cfg and task (after applying defaults), persists a new
+// [Run] in [StatusQueued], and drives it via [Engine.RunUntilStop] until it
+// stops in [StatusNeedsHuman] or [StatusHalted].
+//
+// Refuses before provisioning a worktree when:
+//   - cfg or task fails validation (returns the validation error),
+//   - runs currently in [StatusNeedsHuman] number at least cfg.MaxNeedsHuman
+//     (wraps [ErrBackPressureFull]), or
+//   - an active run with task.ID already exists (wraps [ErrInvalidTask]).
+//
+// Returns a non-nil error only for refusals, [RunStore] failures, or ctx
+// cancellation. Writer, verify, mask, and reviewer failures are recorded as
+// [StatusHalted] on the returned [Run] with a nil error.
+func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, error) {
+	cfg = cfg.WithDefaults()
+	err := cfg.Validate()
+	if err != nil {
+		return Run{}, err
+	}
+
+	task = task.WithDefaults()
+	if err := task.Validate(); err != nil {
+		return Run{}, err
+	}
+
+	runs, err := e.Store.List(ctx)
+	if err != nil {
+		return Run{}, err
+	}
+
+	needsHuman := 0
+	for _, existing := range runs {
+		if existing.Task.ID == task.ID && existing.Status != StatusLanded && existing.Status != StatusDropped {
+			return Run{}, fmt.Errorf("run %q already active: %w", task.ID, ErrInvalidTask)
+		}
+		if existing.Status == StatusNeedsHuman {
+			needsHuman++
+		}
+	}
+
+	if needsHuman >= cfg.MaxNeedsHuman {
+		return Run{}, fmt.Errorf("%w: %d/%d runs awaiting review", ErrBackPressureFull, needsHuman, cfg.MaxNeedsHuman)
+	}
+
+	now := e.now()
+	run := Run{
+		SchemaVersion: 1,
+		ID:            task.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Status:        StatusQueued,
+		Config:        cfg,
+		Task:          task,
+		NotChecked:    []string{},
+	}
+	if err := e.Store.Save(ctx, run); err != nil {
+		return Run{}, err
+	}
+	return e.RunUntilStop(ctx, run)
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Engine) RunUntilStop(ctx context.Context, run Run) (Run, error) {
+	for !run.Status.IsTerminalForRun() {
+		if err := ctx.Err(); err != nil {
+			return run, err
+		}
+		if err := e.Step(ctx, &run); err != nil {
+			return run, err
+		}
+		run.UpdatedAt = e.now()
+		if err := e.Store.Save(ctx, run); err != nil {
+			return run, err
+		}
+	}
+	return run, nil
+}
+
+func (e *Engine) Step(ctx context.Context, r *Run) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	switch r.Status {
+	case StatusQueued:
+		return e.stepQueued(ctx, r)
+	case StatusWriting:
+		return e.stepWriting(ctx, r)
+	case StatusVerifying:
+		return e.stepVerifying(ctx, r)
+	case StatusReviewing:
+		return e.stepReviewing(ctx, r)
+	default:
+		return fmt.Errorf("cannot step terminal or unknown status %q", r.Status)
+	}
+}
+
+func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
+	dir, branch, baseSHA, err := e.Workspace.Provision(ctx, r.ID, r.Config.BaseBranch)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusQueued, HaltInfra, err.Error())
+	}
+	r.WorktreeDir = dir
+	r.Branch = branch
+	r.BaseSHA = baseSHA
+	r.HeadSHA = baseSHA
+	r.Attempt = 1
+	r.Status = StatusWriting
+	return nil
+}
+
+func halt(r *Run, stage RunStatus, kind HaltKind, reason string) error {
+	r.Status = StatusHalted
+	r.LastStage = stage
+	r.HaltKind = kind
+	r.HaltReason = reason
+	return nil
+}
+
+func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
+	if err := e.Workspace.ResetTo(ctx, r.WorktreeDir, r.HeadSHA); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusWriting, HaltInfra, err.Error())
+	}
+
+	docs, err := e.loadSteering(r)
+	if err != nil {
+		return halt(r, StatusWriting, HaltInfra, err.Error())
+	}
+
+	var prev *AttemptRecord
+	if r.Attempt > 1 && len(r.Attempts) > 0 {
+		prev = &r.Attempts[len(r.Attempts)-1]
+	}
+
+	mask := WriterMask(r.Task.AllowedPaths, r.Config.ProtectedPaths)
+	prompt := BuildWriterPrompt(r.Task, mask, docs, r.Attempt, prev)
+
+	out, err := e.Agents.Invoke(ctx, TurnSpec{
+		Role:        RoleWriter,
+		Pin:         r.Config.Writer,
+		WorktreeDir: r.WorktreeDir,
+		Attempt:     r.Attempt,
+		Prompt:      prompt,
+		Mask:        mask,
+		Timeout:     time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusWriting, HaltInfra, err.Error())
+	}
+	if out.ExitCode != 0 {
+		return halt(r, StatusWriting, HaltInfra, fmt.Sprintf("writer exited with code %d", out.ExitCode))
+	}
+
+	commitMsg := fmt.Sprintf("sluice(%s): attempt %d", r.ID, r.Attempt)
+	newSHA, changed, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, commitMsg)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusWriting, HaltInfra, err.Error())
+	}
+	if len(violations) > 0 {
+		upsertAttempt(r, AttemptRecord{Number: r.Attempt, MaskViolations: violations})
+		return halt(r, StatusWriting, HaltCode, "writer violated FileMask")
+	}
+	if newSHA == r.BaseSHA {
+		return halt(r, StatusWriting, HaltCode, "writer produced no changes")
+	}
+
+	r.HeadSHA = newSHA
+	upsertAttempt(r, AttemptRecord{
+		Number:       r.Attempt,
+		CommitSHA:    newSHA,
+		ChangedFiles: changed,
+	})
+	r.Status = StatusVerifying
+	return nil
+}
+
+func (e *Engine) loadSteering(r *Run) ([]SteeringDoc, error) {
+	fsys, err := e.Workspace.OpenDirFS(r.WorktreeDir)
+	if err != nil {
+		return nil, err
+	}
+	docs, missing, err := LoadSteeringDocs(fsys, r.Config.SteeringFiles)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range missing {
+		note := "missing steering file: " + p
+		if !slices.Contains(r.NotChecked, note) {
+			r.NotChecked = append(r.NotChecked, note)
+		}
+	}
+	return docs, nil
+}
+
+func upsertAttempt(r *Run, rec AttemptRecord) {
+	for i := range r.Attempts {
+		if r.Attempts[i].Number == rec.Number {
+			r.Attempts[i] = rec
+			return
+		}
+	}
+	r.Attempts = append(r.Attempts, rec)
+}
+
+func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
+	timeout := time.Duration(r.Config.TurnTimeoutSec) * time.Second
+	res, err := e.Verifier.RunFloor(ctx, r.WorktreeDir, r.Config.Verify, timeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusVerifying, HaltInfra, err.Error())
+	}
+
+	currentAttempt(r).Verify = &res
+	if res.Green {
+		r.Status = StatusReviewing
+		return nil
+	}
+	if r.Attempt < r.Config.MaxAttempts {
+		r.Attempt++
+		r.Status = StatusWriting
+		return nil
+	}
+	return halt(r, StatusVerifying, HaltCode, "verification floor failed after max_attempts")
+}
+
+func currentAttempt(r *Run) *AttemptRecord {
+	for i := range r.Attempts {
+		if r.Attempts[i].Number == r.Attempt {
+			return &r.Attempts[i]
+		}
+	}
+	r.Attempts = append(r.Attempts, AttemptRecord{Number: r.Attempt})
+	return &r.Attempts[len(r.Attempts)-1]
+}
+
+func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
+	docs, err := e.loadSteering(r)
+	if err != nil {
+		return halt(r, StatusReviewing, HaltInfra, err.Error())
+	}
+
+	mask := ReviewerMask()
+	prompt := BuildReviewerPrompt(r.Task, r.BaseSHA, r.HeadSHA, docs)
+
+	out, invokeErr := e.Agents.Invoke(ctx, TurnSpec{
+		Role:        RoleReviewer,
+		Pin:         r.Config.Reviewer,
+		WorktreeDir: r.WorktreeDir,
+		Attempt:     r.Attempt,
+		Prompt:      prompt,
+		Mask:        mask,
+		Timeout:     time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusReviewing, HaltInfra, err.Error())
+	}
+	if len(violations) > 0 {
+		currentAttempt(r).MaskViolations = violations
+		return halt(r, StatusReviewing, HaltCode, "reviewer violated read-only FileMask")
+	}
+
+	if invokeErr != nil || out.ExitCode != 0 {
+		return halt(r, StatusReviewing, HaltInfra, "reviewer subprocess failed")
+	}
+
+	raw, err := ParseReviewVerdict(out.Stdout)
+	if err != nil {
+		return halt(r, StatusReviewing, HaltInfra, err.Error())
+	}
+
+	kept, dropped, err := e.Workspace.VerifyFindings(ctx, r.WorktreeDir, raw.Findings)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halt(r, StatusReviewing, HaltInfra, err.Error())
+	}
+
+	for _, item := range raw.NotChecked {
+		if !slices.Contains(r.NotChecked, item) {
+			r.NotChecked = append(r.NotChecked, item)
+		}
+	}
+
+	currentAttempt(r).Review = &ReviewResult{
+		Vendor:     r.Config.Reviewer.Vendor,
+		Model:      r.Config.Reviewer.Model,
+		Decision:   raw.Verdict,
+		Kept:       kept,
+		Dropped:    dropped,
+		DurationMS: out.DurationMS,
+	}
+
+	blockingKept := 0
+	for _, f := range kept {
+		if f.Blocking {
+			blockingKept++
+		}
+	}
+
+	if raw.Verdict == VerdictRevise && blockingKept == 0 {
+		return halt(r, StatusReviewing, HaltInfra, "reviewer returned revise but all blocking citations failed verification")
+	}
+	if raw.Verdict == VerdictApprove && blockingKept == 0 {
+		r.Status = StatusNeedsHuman
+		return nil
+	}
+	if r.Attempt < r.Config.MaxAttempts {
+		r.Attempt++
+		r.Status = StatusWriting
+		return nil
+	}
+	return halt(r, StatusReviewing, HaltCode, "reviewer vetoed after max_attempts")
+}
+
+// PrepareResume resets a halted [Run] back to the stage where it stopped so
+// [Engine.RunUntilStop] can retry from the last checkpoint.
+func (e *Engine) PrepareResume(r *Run) error {
+	if r.Status != StatusHalted {
+		return fmt.Errorf("run %q has status %q, must be %q to resume", r.ID, r.Status, StatusHalted)
+	}
+	next := r.LastStage
+	if next == "" {
+		next = StatusWriting
+	}
+	r.Status = next
+	r.HaltKind = ""
+	r.HaltReason = ""
+	return nil
+}
