@@ -19,6 +19,9 @@ func LoadSteeringDocs(root fs.FS, paths []string) (docs []SteeringDoc, missing [
 		return nil, nil, errors.New("root fs must not be nil")
 	}
 	for _, path := range paths {
+		if !fs.ValidPath(path) {
+			return nil, nil, fmt.Errorf("steering path %q: %w", path, fs.ErrInvalid)
+		}
 		doc, err := fs.ReadFile(root, path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
