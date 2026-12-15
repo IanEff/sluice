@@ -1,0 +1,79 @@
+version: "3"
+
+vars:
+  # One pin shared with CI: golangci-lint-action reads the same file.
+  GOLANGCI_LINT_VERSION:
+    sh: cat .golangci-lint-version
+  GOVULNCHECK_VERSION: v1.11.0
+
+tasks:
+  default:
+    desc: Alias for ci
+    cmds:
+      - task: ci
+
+  ci:
+    desc: Full local CI — fmt-check, tidy-check, fix-check, vet, lint, vulncheck, test, build
+    cmds:
+      - task: fmt-check
+      - task: tidy-check
+      - task: fix-check
+      - task: vet
+      - task: lint
+      - task: vulncheck
+      - task: test
+      - task: build
+
+  fmt:
+    desc: gofmt the tree
+    cmds:
+      - gofmt -w .
+
+  fmt-check:
+    desc: Fail if any file is not gofmt-clean
+    cmds:
+      - |
+        out=$(gofmt -l .)
+        if [ -n "$out" ]; then
+          echo "unformatted files:"
+          echo "$out"
+          echo "run: task fmt"
+          exit 1
+        fi
+
+  tidy-check:
+    desc: Fail if go.mod or go.sum would change under go mod tidy
+    cmds:
+      - go mod tidy -diff
+
+  fix-check:
+    desc: Fail if go fix modernizers would change anything (prints the diff; never applies it)
+    cmds:
+      - go fix -diff ./...
+
+  vet:
+    desc: go vet, with and without the integration build tag
+    cmds:
+      - go vet ./...
+      # Integration tests never run offline, so this is what keeps them compiling.
+      - go vet -tags integration ./...
+
+  lint:
+    desc: golangci-lint at the version pinned in .golangci-lint-version
+    cmds:
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run
+
+  vulncheck:
+    desc: govulncheck over the module and its dependencies
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
+
+  test:
+    desc: go test -race ./...
+    cmds:
+      - go test -race ./...
+
+  build:
+    desc: Build bin/sluice
+    cmds:
+      - go build -o bin/sluice ./cmd/sluice

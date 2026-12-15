@@ -89,6 +89,7 @@ func (s *Store) Load(ctx context.Context, id string) (orchestrator.Run, error) {
 		return orchestrator.Run{}, err
 	}
 
+	//nolint:gosec // G304: rootDir sits under the git common dir and validateID rejects separators and dot segments in id
 	f, err := os.Open(filepath.Join(s.rootDir, id, "run.json"))
 	if err != nil {
 		return orchestrator.Run{}, fmt.Errorf("open run file %q: %w", id, err)

@@ -100,9 +100,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("verify must not be empty: %w", ErrInvalidConfig)
 	}
 	for _, cmd := range c.Verify {
-		if len(cmd) > 0 && strings.TrimSpace(cmd[0]) != "" {
-			continue
-		} else {
+		if len(cmd) == 0 || strings.TrimSpace(cmd[0]) == "" {
 			return fmt.Errorf("verify command must not be empty: %w", ErrInvalidConfig)
 		}
 	}
@@ -147,7 +145,7 @@ func (t Task) Validate() error {
 	}
 	for _, pat := range t.AllowedPaths {
 		if err := validateGlobPattern(pat); err != nil {
-			return fmt.Errorf("task allowed_paths %q: %v: %w", pat, err, ErrInvalidTask)
+			return fmt.Errorf("task allowed_paths %q: %w: %w", pat, err, ErrInvalidTask)
 		}
 	}
 	return nil

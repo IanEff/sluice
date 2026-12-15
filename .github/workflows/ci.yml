@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+
+      - name: fmt-check
+        run: task fmt-check
+
+      - name: tidy-check
+        run: task tidy-check
+
+      - name: fix-check
+        run: task fix-check
+
+      - name: vet
+        run: task vet
+
+      - name: lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version-file: .golangci-lint-version
+
+      - name: vulncheck
+        run: task vulncheck
+
+      - name: test
+        run: task test
+
+      - name: build
+        run: task build
