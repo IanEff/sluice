@@ -97,7 +97,7 @@ sluice/
     ├── workspace/           # git worktree lifecycle, FileMask enforcement/revert, checkpoint commits,
     │                        # full-worktree citation resolution, and OS sandbox wrapping (bwrap/sandbox-exec)
     ├── verify/              # Deterministic command floor (Setpgid process-group timeout kill + 16 KB tail)
-    ├── agent/               # VendorCLI adapters (claude, codex, gemini, fake) + cross-vendor env scrubbing
+    ├── agent/               # VendorCLI adapters (claude, codex, agy, fake) + cross-vendor env scrubbing
     └── architecture/        # Go conformance tests enforcing import boundaries and termination rules
 ```
 
@@ -117,7 +117,7 @@ sluice/
 3. **`Run` & `RunStore` (`internal/orchestrator`, `internal/store`):**
    - Single canonical JSON document recording provenance (config, task, branch, `BaseSHA`, `HeadSHA`), current `Status`, `Attempt` counter, per-attempt `VerifyResult` and `ReviewResult` records, dropped citations, and `NotChecked` items.
 4. **`VendorCLI` & `TurnSpec` (`internal/orchestrator`, `internal/agent`):**
-   - One unified subprocess interface (`Invoke(ctx, TurnSpec) (TurnOutput, error)`) shared across every vendor (`claude`, `codex`, `gemini`, `fake`) and role (`writer`, `reviewer`).
+   - One unified subprocess interface (`Invoke(ctx, TurnSpec) (TurnOutput, error)`) shared across every vendor (`claude`, `codex`, `agy`, `fake`) and role (`writer`, `reviewer`).
    - Scrubs child environment variables so each vendor process receives only its own credentials.
    - On review turns, the reviewer inspects the real worktree read-only (full files, callers, callees, interfaces, `git diff <BaseSHA>..HEAD`) and emits a JSON verdict (`approve` | `revise` + `[]Finding` + `[]NotChecked`), parsed strictly by `ParseReviewVerdict`.
 5. **`Workspace` (`internal/workspace`):**
@@ -135,7 +135,7 @@ Today `sluice` runs one hand-authored `task.toml` in one foreground process agai
 ### Stage 1 (`v0.1`) — Finish One Hardened Worker Cell
 Before running anything in parallel, one live worker cell has to hold its own boundaries end-to-end:
 - **Wired on `main` today:** `Engine.Step` state machine, atomic `run.json` store, `Setpgid` process-group `verify` floor, git worktree `-z` porcelain `FileMask` check, `os.OpenRoot` reviewer citation verification, `FakeCLI`, and CLI verbs (`run`, `status`, `resume`, `land`, `drop`, `help`).
-- **Remaining to close `v0.1`:** live `claude`, `codex`, and `gemini` CLI adapters (`internal/agent`), cross-vendor credential and `SSH_AUTH_SOCK` environment scrubbing, OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) enforcing `ReviewerMask` and `protected_paths` during execution, `internal/architecture` conformance tests, and persisted per-attempt agent stdout/stderr logs under `<git-common-dir>/sluice/runs/<id>/`.
+- **Remaining to close `v0.1`:** live `claude`, `codex`, and `agy` CLI adapters (`internal/agent`), cross-vendor credential and `SSH_AUTH_SOCK` environment scrubbing, OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) enforcing `ReviewerMask` and `protected_paths` during execution, `internal/architecture` conformance tests, and persisted per-attempt agent stdout/stderr logs under `<git-common-dir>/sluice/runs/<id>/`.
 
 ### Stage 2 (`v0.2`) — Wave Manifest, Parallel Worker Pool & Sibling Rebase Bus
 Replaces manual one-TOML-per-terminal execution with deterministic wave dispatch over a `plan.toml` manifest (`[[waves]]` of `Task`s), testable offline under `go test -race` using `FakeCLI`:
@@ -151,7 +151,7 @@ Adds the top of the funnel once `v0.2`'s `plan.toml` target format and rebase me
 
 ### Additional Concurrency Seams Unlocked by `TurnSpec` + `FileMask`
 Because `TurnSpec` pairs every subprocess call with an explicit `FileMask` and clean checkpoint commits, parallelization also plugs into three narrower places without altering `Engine.Step`:
-- **Concurrent Multi-Vendor Review Quorum:** Multiple read-only `ReviewerMask()` reviewers (for example, `codex` and `gemini` simultaneously) can inspect the same clean `HeadSHA` worktree concurrently with zero file contention, unioning surviving citations via `VerifyFindings` (`leftshiftlabs/anastro`'s `N`-distinct-approvals gate).
+- **Concurrent Multi-Vendor Review Quorum:** Multiple read-only `ReviewerMask()` reviewers (for example, `codex` and `agy` simultaneously) can inspect the same clean `HeadSHA` worktree concurrently with zero file contention, unioning surviving citations via `VerifyFindings` (`leftshiftlabs/anastro`'s `N`-distinct-approvals gate).
 - **Parallel Read-Only Recon Scouts (`v0.3`):** `sluice plan` can fan out concurrent `ReviewerMask()` scout turns across separate directory trees before synthesizing `plan.toml`.
 - **Test-vs-Implementation Role Split (`TestOnlyMask` → `ImplOnlyMask`):** Both presets already exist in `internal/orchestrator/mask.go` (`TestOnlyMask` allows `**/*_test.go` and `**/testdata/**`; `ImplOnlyMask` adds `**/*_test.go` to `Deny`), allowing an optional test-authoring pass that the implementation writer cannot weaken or delete.
 

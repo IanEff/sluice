@@ -6,7 +6,7 @@ import (
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
 
-// LiveCLI invokes pinned claude/codex/gemini CLIs in non-interactive mode inside TurnSpec.WorktreeDir with a scrubbed environment.
+// LiveCLI invokes pinned claude/codex/agy CLIs in non-interactive mode inside TurnSpec.WorktreeDir with a scrubbed environment.
 type LiveCLI struct{}
 
 func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {

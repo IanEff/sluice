@@ -37,6 +37,7 @@ func TestScrubEnv(t *testing.T) {
 		"GEMINI_API_KEY=AIza-789",
 		"GOOGLE_API_KEY=AIza-google",
 		"GEMINI_MODEL_HINT=ignore",
+		"AGY_TOKEN=agy-secret",
 		"GIT_CONFIG_NOSYSTEM=0",
 		"GIT_TERMINAL_PROMPT=1",
 	}
@@ -80,13 +81,14 @@ func TestScrubEnv(t *testing.T) {
 				"GIT_TERMINAL_PROMPT=0",
 			),
 		},
-		"ScrubEnv when vendor is gemini keeps Gemini and Google keys while stripping Claude and OpenAI keys": {
+		"ScrubEnv when vendor is agy keeps Antigravity and Google keys while stripping Claude and OpenAI keys": {
 			environ: sampleEnv,
-			vendor:  "gemini",
+			vendor:  "agy",
 			want: append(append([]string{}, baseWant...),
 				"GEMINI_API_KEY=AIza-789",
 				"GOOGLE_API_KEY=AIza-google",
 				"GEMINI_MODEL_HINT=ignore",
+				"AGY_TOKEN=agy-secret",
 				"GIT_CONFIG_NOSYSTEM=1",
 				"GIT_TERMINAL_PROMPT=0",
 			),

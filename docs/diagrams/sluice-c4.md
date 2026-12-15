@@ -1,6 +1,6 @@
 # sluice: C4 Architecture Diagrams (Level 1 & Level 2)
 
-System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 tree (`cmd/sluice` and `internal/*`). Solid boxes and arrows run today on `main`; dashed boxes mark the remaining unwired adapters (`claude`/`codex`/`gemini` runners, environment scrubbing, OS kernel sandboxes, and AST conformance tests).
+System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 tree (`cmd/sluice` and `internal/*`). Solid boxes and arrows run today on `main`; dashed boxes mark the remaining unwired adapters (`claude`/`codex`/`agy` runners, environment scrubbing, OS kernel sandboxes, and AST conformance tests).
 
 ---
 
@@ -20,7 +20,7 @@ flowchart TB
 
     fake["Scripted Fake Agent<br/>[External Binary: vendor = fake]<br/>Deterministic offline writer &amp; reviewer<br/>driven via stdin + SLUICE_* env vars"]
 
-    vendors["Live Vendor CLIs<br/>[Planned: claude / codex / gemini]<br/>Pinned model versions;<br/>writer != reviewer vendor"]
+    vendors["Live Vendor CLIs<br/>[Planned: claude / codex / agy]<br/>Pinned model versions;<br/>writer != reviewer vendor"]
 
     sandbox["OS Kernel Sandbox<br/>[Planned: sandbox-exec / bwrap]<br/>Enforces read-only review &amp;<br/>write-protected .git / .github / sluice.toml"]
 
@@ -58,7 +58,7 @@ flowchart TB
 
         ag["internal/agent<br/>[VendorCLI Adapter]<br/>Router + FakeCLI (Setpgid, stdin prompt)."]
 
-        ag_plan["internal/agent (planned)<br/>env.go: strip foreign API keys &amp; SSH_AUTH_SOCK.<br/>vendors.go: claude, codex, gemini argv runners."]
+        ag_plan["internal/agent (planned)<br/>env.go: strip foreign API keys &amp; SSH_AUTH_SOCK.<br/>vendors.go: claude, codex, agy argv runners."]
 
         ws_plan["internal/workspace (planned)<br/>sandbox.go: macOS sandbox-exec &amp; Linux bwrap<br/>profiles derived from TurnSpec.Mask."]
     end

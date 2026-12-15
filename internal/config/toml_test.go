@@ -30,14 +30,14 @@ vendor = "claude"
 model  = "claude-sonnet-4-6"
 
 [reviewer]
-vendor = "gemini"
+vendor = "agy"
 model  = "gemini-2.5-pro"
 `,
 			want: orchestrator.Config{
 				BaseBranch:     "main",
 				Verify:         [][]string{{"go", "test", "./..."}},
 				Writer:         orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
-				Reviewer:       orchestrator.AgentPin{Vendor: "gemini", Model: "gemini-2.5-pro"},
+				Reviewer:       orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
 				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    2,
@@ -117,7 +117,7 @@ vendor = "claude"
 model  = "claude-sonnet-4-6"
 
 [reviewer]
-vendor = "gemini"
+vendor = "agy"
 model  = "gemini-2.5-pro"
 `,
 			wantErr: orchestrator.ErrInvalidConfig,
@@ -131,7 +131,7 @@ vendor = "claude"
 model  = "claude-sonnet-latest"
 
 [reviewer]
-vendor = "gemini"
+vendor = "agy"
 model  = "gemini-2.5-pro"
 `,
 			wantErr: orchestrator.ErrUnpinnedModel,
@@ -243,7 +243,7 @@ verify = [["true"]]
 vendor = "claude"
 model  = "claude-sonnet-4-6"
 [reviewer]
-vendor = "gemini"
+vendor = "agy"
 model  = "gemini-2.5-pro"
 `
 		commonCfg := filepath.Join(commonDir, "sluice", "sluice.toml")

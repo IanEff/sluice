@@ -32,7 +32,7 @@ func TestStoreSaveLoad_Success(t *testing.T) {
 			BaseBranch: "main",
 			Verify:     [][]string{{"go", "test", "-race", "./..."}},
 			Writer:     orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
-			Reviewer:   orchestrator.AgentPin{Vendor: "gemini", Model: "gemini-2.5-pro"},
+			Reviewer:   orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
 		}.WithDefaults(),
 		Task: orchestrator.Task{
 			ID:           "add-store",
@@ -56,7 +56,7 @@ func TestStoreSaveLoad_Success(t *testing.T) {
 					},
 				},
 				Review: &orchestrator.ReviewResult{
-					Vendor:   "gemini",
+					Vendor:   "agy",
 					Model:    "gemini-2.5-pro",
 					Decision: orchestrator.VerdictApprove,
 					Dropped: []orchestrator.DroppedFinding{

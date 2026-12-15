@@ -107,7 +107,7 @@ flowchart TB
     subgraph Axis2["2. Multi-Vendor Review Quorum (future — inside one worktree)"]
         Head["Clean Checkpoint Commit (HeadSHA)\nWorktree is immutable under ReviewerMask"]
         Rev1["Reviewer 1 (codex)\nReviewerMask: Allow = nil"]
-        Rev2["Reviewer 2 (gemini)\nReviewerMask: Allow = nil"]
+        Rev2["Reviewer 2 (agy)\nReviewerMask: Allow = nil"]
         MergeV["Citation Union (VerifyFindings)\nAny surviving blocking finding -> revise"]
         Head --> Rev1 --> MergeV
         Head --> Rev2 --> MergeV
@@ -149,7 +149,7 @@ Building the parallel wave runner (`v0.2`) before the LLM planner (`v0.3`) ensur
 ```mermaid
 flowchart LR
     Done["Wired on main today\n(v0.1 Steps 0-6)\nEngine.Step, FileMask,\nSetpgid verify floor,\nos.OpenRoot citations,\nFakeCLI & CLI verbs"]
-    S7["Finish v0.1 (Step 7 + CI)\nclaude/codex/gemini adapters,\ncross-vendor env scrubbing,\nsandbox-exec / bwrap,\narchitecture_test.go,\npersisted agent turn logs"]
+    S7["Finish v0.1 (Step 7 + CI)\nclaude/codex/agy adapters,\ncross-vendor env scrubbing,\nsandbox-exec / bwrap,\narchitecture_test.go,\npersisted agent turn logs"]
     V2["v0.2 — Wave Runner & Rebase Bus\nplan.toml [[waves]] schema,\ndisjoint FileMask validator,\nflock RunStore admission,\nK-worker WaitGroup.Go pool,\nsibling rebase + 0-token verify,\ninline sluice run flags"]
     V3["v0.3 — sluice plan\nRead-only Architect turn\n(ReviewerMask),\nrepo recon -> spec + plan.toml,\nhuman approval checkpoint\nbefore v0.2 dispatch"]
 

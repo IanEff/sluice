@@ -16,7 +16,7 @@ var (
 )
 
 type AgentPin struct {
-	Vendor string `toml:"vendor" json:"vendor"` // "claude" | "codex" | "gemini" | "fake"
+	Vendor string `toml:"vendor" json:"vendor"` // "claude" | "codex" | "agy" | "fake"
 	Model  string `toml:"model"  json:"model"`  // explicit model version; never "" or "*-latest"
 	Binary string `toml:"binary,omitempty" json:"binary,omitempty"`
 }
@@ -24,7 +24,7 @@ type AgentPin struct {
 func (p AgentPin) Validate(role string) error {
 	vendor := strings.ToLower(strings.TrimSpace(p.Vendor))
 	switch vendor {
-	case "claude", "codex", "gemini", "fake":
+	case "claude", "codex", "agy", "fake":
 	default:
 		return fmt.Errorf("%s vendor %q: %w", role, p.Vendor, ErrInvalidConfig)
 	}

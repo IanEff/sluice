@@ -47,7 +47,7 @@ Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeed
 ## Staged Roadmap (not wired yet)
 
 - **Close `v0.1` (single hardened worker cell):**
-  - Live `claude`, `codex`, and `gemini` subprocess runners in `internal/agent` (`NewRouter` currently registers `"fake"` only) plus persisted per-attempt agent logs.
+  - Live `claude`, `codex`, and `agy` subprocess runners in `internal/agent` (`NewRouter` currently registers `"fake"` only) plus persisted per-attempt agent logs.
   - Cross-vendor environment scrubbing stripping non-active vendor API keys and `SSH_AUTH_SOCK`.
   - OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) in `internal/workspace` enforcing read-only review and `protected_paths` (`.git/**`, `.github/**`, `sluice.toml`) during execution.
   - AST/import conformance checks in `internal/architecture`.

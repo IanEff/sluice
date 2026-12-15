@@ -40,9 +40,10 @@ func keepVendorEnv(key, vendor string) bool {
 		return key == "ANTHROPIC_API_KEY" || strings.HasPrefix(key, "CLAUDE_")
 	case "codex":
 		return key == "OPENAI_API_KEY" || strings.HasPrefix(key, "CODEX_")
-	case "gemini":
-		return key == "GEMINI_API_KEY" || key == "GOOGLE_API_KEY" || strings.HasPrefix(key,
-			"GEMINI_")
+	case "agy":
+		return key == "GEMINI_API_KEY" || key == "GOOGLE_API_KEY" ||
+			strings.HasPrefix(key, "GEMINI_") || strings.HasPrefix(key, "AGY_") ||
+			strings.HasPrefix(key, "ANTIGRAVITY_")
 	default:
 		return false
 	}

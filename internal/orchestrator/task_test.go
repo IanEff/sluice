@@ -34,8 +34,8 @@ func TestAgentPinValidate_Success(t *testing.T) {
 		"Validate when vendor is codex with pinned model returns nil": {
 			pin: orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5.2-codex"},
 		},
-		"Validate when vendor is gemini with pinned model returns nil": {
-			pin: orchestrator.AgentPin{Vendor: "gemini", Model: "gemini-2.5-pro-001"},
+		"Validate when vendor is agy with pinned model returns nil": {
+			pin: orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro-001"},
 		},
 		"Validate when vendor is fake with pinned model returns nil": {
 			pin: orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: "/tmp/fake-cli"},
@@ -84,7 +84,7 @@ func TestAgentPinValidate_Error(t *testing.T) {
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model has :latest suffix returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "gemini", Model: "gemini-2.5:LATEST"},
+			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5:LATEST"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias opus returns ErrUnpinnedModel": {
@@ -100,11 +100,11 @@ func TestAgentPinValidate_Error(t *testing.T) {
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias pro returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "gemini", Model: "pro"},
+			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "pro"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias flash returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "gemini", Model: "flash"},
+			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "flash"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias default returns ErrUnpinnedModel": {
