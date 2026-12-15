@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,11 +22,15 @@ type Router struct {
 	adapters map[string]orchestrator.VendorCLI
 }
 
-// NewRouter returns a [Router] pre-configured with our "fake" adapter.
+// NewRouter returns a [Router] pre-configured with our "fake" adapter, claude, codex, and agy.
 func NewRouter() *Router {
+	live := &LiveCLI{}
 	return &Router{
 		adapters: map[string]orchestrator.VendorCLI{
-			"fake": &FakeCLI{},
+			"fake":   &FakeCLI{},
+			"claude": live,
+			"codex":  live,
+			"agy":    live,
 		},
 	}
 }
@@ -53,18 +56,23 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		return orchestrator.TurnOutput{}, err
 	}
 
-	bin := strings.TrimSpace(spec.Pin.Binary)
-	if bin == "" {
-		return orchestrator.TurnOutput{}, fmt.Errorf("fake vendor requires binary path: %w", orchestrator.ErrInvalidConfig)
+	bin, err := resolveBinary(spec.Pin.Binary, "")
+	if err != nil {
+		return orchestrator.TurnOutput{}, err
 	}
-	if strings.ContainsRune(bin, filepath.Separator) && !filepath.IsAbs(bin) {
-		abs, err := filepath.Abs(bin)
-		if err != nil {
-			return orchestrator.TurnOutput{}, err
-		}
-		bin = abs
+	
+	extraEnv := []string{
+		"SLUICE_ROLE=" + string(spec.Role),
+		"SLUICE_ATTEMPT=" + strconv.Itoa(spec.Attempt),
+		"SLUICE_MODEL=" + spec.Pin.Model,
 	}
 
+	return execTurn(ctx, spec, bin, nil, extraEnv, spec.Prompt)
+}
+
+func execTurn(ctx context.Context, spec orchestrator.TurnSpec, bin string, args, extraEnv []string,
+	stdin string,
+) (orchestrator.TurnOutput, error) {
 	runCtx := ctx
 	cancel := func() {}
 	if spec.Timeout > 0 {
@@ -72,15 +80,11 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 	}
 	defer cancel()
 
-	//nolint:gosec // G204: operator-configured fake agent binary from sluice.toml
-	cmd := exec.CommandContext(runCtx, bin)
+	//nolint:gosec // G204: pinned vendor CLI or operator-configured binary from sluice.toml
+	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Dir = spec.WorktreeDir
-	cmd.Stdin = strings.NewReader(spec.Prompt)
-	cmd.Env = append(ScrubEnv(os.Environ(), spec.Pin.Vendor),
-		"SLUICE_ROLE="+string(spec.Role),
-		"SLUICE_ATTEMPT="+strconv.Itoa(spec.Attempt),
-		"SLUICE_MODEL="+spec.Pin.Model,
-	)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = append(ScrubEnv(os.Environ(), spec.Pin.Vendor), extraEnv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -111,7 +115,8 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		return orchestrator.TurnOutput{}, ctx.Err()
 	}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		return orchestrator.TurnOutput{}, fmt.Errorf("agent turn timed out after %s: %w", spec.Timeout, context.DeadlineExceeded)
+		return orchestrator.TurnOutput{}, fmt.Errorf("agent turn timed out after %s: %w",
+			spec.Timeout, context.DeadlineExceeded)
 	}
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return orchestrator.TurnOutput{
