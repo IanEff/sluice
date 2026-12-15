@@ -311,3 +311,84 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 		})
 	}
 }
+
+func TestNewRouterWithWrapper(t *testing.T) {
+	t.Parallel()
+
+	stub := writeScript(t, `printf 'tmpdir=%s args=%s\n' "${TMPDIR:-}" "$*"`)
+
+	t.Run("Invoke when live vendor runs with CommandWrapper injects extraEnv records NotChecked and runs cleanup", func(t *testing.T) {
+		t.Parallel()
+
+		cleaned := false
+		scratch := t.TempDir()
+		wrap := func(_ orchestrator.TurnSpec, bin string, args []string) (string, []string, []string, []string, func() error, error) {
+			return bin, append([]string{"--wrapped"}, args...), []string{"TMPDIR=" + scratch}, []string{"sandbox-note"}, func() error {
+				cleaned = true
+				return nil
+			}, nil
+		}
+
+		router := agent.NewRouterWithWrapper(wrap)
+		got, err := router.Invoke(t.Context(), orchestrator.TurnSpec{
+			Role:        orchestrator.RoleReviewer,
+			Pin:         orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro", Binary: stub},
+			WorktreeDir: t.TempDir(),
+			Timeout:     5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Invoke() unexpected err: %v", err)
+		}
+		if !cleaned {
+			t.Error("expected CommandWrapper cleanup closure to be called")
+		}
+		if diff := cmp.Diff([]string{"sandbox-note"}, got.NotChecked); diff != "" {
+			t.Errorf("NotChecked mismatch (-want +got):\n%s", diff)
+		}
+		wantOut := "tmpdir=" + scratch + " args=--wrapped -p --disable-slash-commands --sandbox --mode plan --model gemini-2.5-pro\n"
+		if diff := cmp.Diff(wantOut, got.Stdout); diff != "" {
+			t.Errorf("Stdout mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("Invoke when fake vendor runs with CommandWrapper bypasses live wrapper", func(t *testing.T) {
+		t.Parallel()
+
+		called := false
+		router := agent.NewRouterWithWrapper(func(_ orchestrator.TurnSpec, bin string, args []string) (string, []string, []string, []string, func() error, error) {
+			called = true
+			return bin, args, nil, nil, func() error { return nil }, nil
+		})
+
+		_, err := router.Invoke(t.Context(), orchestrator.TurnSpec{
+			Role:        orchestrator.RoleWriter,
+			Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: stub},
+			WorktreeDir: t.TempDir(),
+			Timeout:     5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Invoke() unexpected err: %v", err)
+		}
+		if called {
+			t.Error("expected FakeCLI to bypass CommandWrapper")
+		}
+	})
+
+	t.Run("Invoke when CommandWrapper fails returns error without launching subprocess", func(t *testing.T) {
+		t.Parallel()
+
+		router := agent.NewRouterWithWrapper(func(_ orchestrator.TurnSpec, _ string, _ []string) (string, []string, []string, []string, func() error, error) {
+			return "", nil, nil, nil, nil, orchestrator.ErrInvalidConfig
+		})
+
+		_, err := router.Invoke(t.Context(), orchestrator.TurnSpec{
+			Role:        orchestrator.RoleWriter,
+			Pin:         orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6", Binary: stub},
+			WorktreeDir: t.TempDir(),
+			Timeout:     5 * time.Second,
+		})
+		if !errors.Is(err, orchestrator.ErrInvalidConfig) {
+			t.Errorf("Invoke() err = %v, want ErrInvalidConfig", err)
+		}
+	})
+}

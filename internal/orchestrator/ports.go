@@ -14,13 +14,14 @@ const (
 )
 
 type TurnSpec struct {
-	Role        TurnRole
-	Pin         AgentPin
-	WorktreeDir string
-	Attempt     int
-	Prompt      string
-	Mask        FileMask
-	Timeout     time.Duration
+	Role                 TurnRole
+	Pin                  AgentPin
+	WorktreeDir          string
+	Attempt              int
+	Prompt               string
+	Mask                 FileMask
+	Timeout              time.Duration
+	RequireKernelSandbox bool
 }
 
 type TurnOutput struct {
@@ -28,6 +29,7 @@ type TurnOutput struct {
 	Stderr     string
 	ExitCode   int
 	DurationMS int64
+	NotChecked []string
 }
 
 type RunStore interface {

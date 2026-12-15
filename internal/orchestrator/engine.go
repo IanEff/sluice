@@ -192,13 +192,14 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	prompt := BuildWriterPrompt(r.Task, mask, docs, r.Attempt, prev)
 
 	out, err := e.Agents.Invoke(ctx, TurnSpec{
-		Role:        RoleWriter,
-		Pin:         r.Config.Writer,
-		WorktreeDir: r.WorktreeDir,
-		Attempt:     r.Attempt,
-		Prompt:      prompt,
-		Mask:        mask,
-		Timeout:     time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		Role:                 RoleWriter,
+		Pin:                  r.Config.Writer,
+		WorktreeDir:          r.WorktreeDir,
+		Attempt:              r.Attempt,
+		Prompt:               prompt,
+		Mask:                 mask,
+		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		RequireKernelSandbox: r.Config.RequireKernelSandbox,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -206,6 +207,9 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		}
 		return halt(r, StatusWriting, HaltInfra, err.Error())
 	}
+
+	recordNotChecked(r, out.NotChecked)
+
 	if out.ExitCode != 0 {
 		return halt(r, StatusWriting, HaltInfra, fmt.Sprintf("writer exited with code %d", out.ExitCode))
 	}
@@ -234,6 +238,14 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	})
 	r.Status = StatusVerifying
 	return nil
+}
+
+func recordNotChecked(r *Run, notes []string) {
+	for _, note := range notes {
+		if !slices.Contains(r.NotChecked, note) {
+			r.NotChecked = append(r.NotChecked, note)
+		}
+	}
 }
 
 func (e *Engine) loadSteering(r *Run) ([]SteeringDoc, error) {
@@ -307,17 +319,19 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	prompt := BuildReviewerPrompt(r.Task, r.BaseSHA, r.HeadSHA, docs)
 
 	out, invokeErr := e.Agents.Invoke(ctx, TurnSpec{
-		Role:        RoleReviewer,
-		Pin:         r.Config.Reviewer,
-		WorktreeDir: r.WorktreeDir,
-		Attempt:     r.Attempt,
-		Prompt:      prompt,
-		Mask:        mask,
-		Timeout:     time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		Role:                 RoleReviewer,
+		Pin:                  r.Config.Reviewer,
+		WorktreeDir:          r.WorktreeDir,
+		Attempt:              r.Attempt,
+		Prompt:               prompt,
+		Mask:                 mask,
+		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		RequireKernelSandbox: r.Config.RequireKernelSandbox,
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	recordNotChecked(r, out.NotChecked)
 
 	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
 	if err != nil {
@@ -348,11 +362,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		return halt(r, StatusReviewing, HaltInfra, err.Error())
 	}
 
-	for _, item := range raw.NotChecked {
-		if !slices.Contains(r.NotChecked, item) {
-			r.NotChecked = append(r.NotChecked, item)
-		}
-	}
+	recordNotChecked(r, raw.NotChecked)
 
 	currentAttempt(r).Review = &ReviewResult{
 		Vendor:     r.Config.Reviewer.Vendor,

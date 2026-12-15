@@ -44,16 +44,17 @@ func (p AgentPin) Validate(role string) error {
 }
 
 type Config struct {
-	BaseBranch      string     `toml:"base_branch"       json:"base_branch"`
-	Verify          [][]string `toml:"verify"            json:"verify"`
-	Writer          AgentPin   `toml:"writer"            json:"writer"`
-	Reviewer        AgentPin   `toml:"reviewer"          json:"reviewer"`
-	AllowSameVendor bool       `toml:"allow_same_vendor" json:"allow_same_vendor,omitempty"`
-	SteeringFiles   []string   `toml:"steering_files"    json:"steering_files"`
-	ProtectedPaths  []string   `toml:"protected_paths"   json:"protected_paths"`
-	MaxAttempts     int        `toml:"max_attempts"      json:"max_attempts"`
-	MaxNeedsHuman   int        `toml:"max_needs_human"   json:"max_needs_human"`
-	TurnTimeoutSec  int        `toml:"turn_timeout_sec"  json:"turn_timeout_sec"`
+	BaseBranch           string     `toml:"base_branch"       json:"base_branch"`
+	Verify               [][]string `toml:"verify"            json:"verify"`
+	Writer               AgentPin   `toml:"writer"            json:"writer"`
+	Reviewer             AgentPin   `toml:"reviewer"          json:"reviewer"`
+	AllowSameVendor      bool       `toml:"allow_same_vendor" json:"allow_same_vendor,omitempty"`
+	RequireKernelSandbox bool       `toml:"require_kernel_sandbox" json:"require_kernel_sandbox,omitempty"`
+	SteeringFiles        []string   `toml:"steering_files"    json:"steering_files"`
+	ProtectedPaths       []string   `toml:"protected_paths"   json:"protected_paths"`
+	MaxAttempts          int        `toml:"max_attempts"      json:"max_attempts"`
+	MaxNeedsHuman        int        `toml:"max_needs_human"   json:"max_needs_human"`
+	TurnTimeoutSec       int        `toml:"turn_timeout_sec"  json:"turn_timeout_sec"`
 }
 
 func (c Config) WithDefaults() Config {

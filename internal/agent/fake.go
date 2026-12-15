@@ -17,14 +17,28 @@ import (
 
 const killWaitDelay = 2 * time.Second
 
-// Router dispatches agent turns to the adapter registered for [TurnSpec.Pin.Vendor].
+// CommandWrapper wraps a resolved live-vendor command in an outer execution
+// boundary (such as an OS kernel filesystem sandbox) before launch.
+type CommandWrapper func(
+	spec orchestrator.TurnSpec,
+	bin string,
+	args []string,
+) (wrappedBin string, wrappedArgs, extraEnv, notChecked []string, cleanup func() error, err error)
+
+// Router dispatches agent turns to the adapter registered for [orchestrator.TurnSpec.Pin.Vendor].
 type Router struct {
 	adapters map[string]orchestrator.VendorCLI
 }
 
-// NewRouter returns a [Router] pre-configured with our "fake" adapter, claude, codex, and agy.
+// NewRouter returns a [Router] pre-configured with "fake", "claude", "codex", and "agy".
 func NewRouter() *Router {
-	live := &LiveCLI{}
+	return NewRouterWithWrapper(nil)
+}
+
+// NewRouterWithWrapper returns a [Router] whose live vendor adapters ("claude",
+// "codex", and "agy") pass every command through wrap when non-nil.
+func NewRouterWithWrapper(wrap CommandWrapper) *Router {
+	live := &LiveCLI{Wrap: wrap}
 	return &Router{
 		adapters: map[string]orchestrator.VendorCLI{
 			"fake":   &FakeCLI{},
@@ -60,7 +74,7 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 	if err != nil {
 		return orchestrator.TurnOutput{}, err
 	}
-	
+
 	extraEnv := []string{
 		"SLUICE_ROLE=" + string(spec.Role),
 		"SLUICE_ATTEMPT=" + strconv.Itoa(spec.Attempt),

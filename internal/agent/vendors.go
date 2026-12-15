@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -13,7 +14,10 @@ import (
 // [orchestrator.TurnSpec.WorktreeDir] with a [ScrubEnv]-filtered environment.
 // It never passes permission-bypass flags and restricts any turn whose role is
 // not [orchestrator.RoleWriter] to read-only flags.
-type LiveCLI struct{}
+type LiveCLI struct {
+	// Wrap optionally wraps the vendor CLI in an OS kernel sandbox.
+	Wrap CommandWrapper
+}
 
 // Invoke executes one non-interactive vendor CLI turn in an isolated process
 // group, feeding [orchestrator.TurnSpec.Prompt] on stdin. Non-zero CLI exits
@@ -29,7 +33,26 @@ func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		return orchestrator.TurnOutput{}, err
 	}
 
-	return execTurn(ctx, spec, bin, args, nil, stdin)
+	var extraEnv, notChecked []string
+	if l.Wrap != nil {
+		var cleanup func() error
+		bin, args, extraEnv, notChecked, cleanup, err = l.Wrap(spec, bin, args)
+		if err != nil {
+			return orchestrator.TurnOutput{}, err
+		}
+		defer func() {
+			if cleanErr := cleanup(); cleanErr != nil {
+				slog.Warn("clean up agent sandbox", "err", cleanErr)
+			}
+		}()
+	}
+
+	out, err := execTurn(ctx, spec, bin, args, extraEnv, stdin)
+	if err != nil {
+		return orchestrator.TurnOutput{}, err
+	}
+	out.NotChecked = notChecked
+	return out, nil
 }
 
 // BuildVendorArgv translates spec into the resolved executable, CLI flags, and
