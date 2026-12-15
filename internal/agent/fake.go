@@ -76,11 +76,10 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 	cmd := exec.CommandContext(runCtx, bin)
 	cmd.Dir = spec.WorktreeDir
 	cmd.Stdin = strings.NewReader(spec.Prompt)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(ScrubEnv(os.Environ(), spec.Pin.Vendor),
 		"SLUICE_ROLE="+string(spec.Role),
 		"SLUICE_ATTEMPT="+strconv.Itoa(spec.Attempt),
 		"SLUICE_MODEL="+spec.Pin.Model,
-		"GIT_TERMINAL_PROMPT=0",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

@@ -4,7 +4,7 @@
 
 It owns the full code-generation loop from task intake to a human-ready git branch: provisioning an isolated workspace, steering a pinned writer CLI with repository invariants and negative memory, enforcing file-write boundaries and deterministic test checks, running a read-only cross-vendor reviewer over the full repository, and routing failures back through a bounded repair loop.
 
-For background on the external harnesses that informed this design, see [prior-art.md](prior-art.md). For C4 and visual diagrams, see [diagrams/sluice-c4.md](diagrams/sluice-c4.md) and [diagrams/sluice-architecture.excalidraw](diagrams/sluice-architecture.excalidraw).
+For background on the external harnesses that informed this design, see [prior-art.md](prior-art.md). For C4, operational, and operator-journey diagrams, see [diagrams/sluice-c4.md](diagrams/sluice-c4.md), [diagrams/sluice-operations.md](diagrams/sluice-operations.md), [diagrams/sluice-roadmap-and-ux.md](diagrams/sluice-roadmap-and-ux.md), and [diagrams/sluice-architecture.excalidraw](diagrams/sluice-architecture.excalidraw).
 
 ---
 
@@ -128,20 +128,32 @@ sluice/
 
 ---
 
-## 6. Designed-In Growth Seams
+## 6. Staged Roadmap & Parallelization Seams (`v0.1` → `v0.3`)
 
-The abstractions above are deliberately shaped so two major capabilities drop in later without modifying `Engine.Step` or the four consumer interfaces:
+Today `sluice` runs one hand-authored `task.toml` in one foreground process against one worktree. Climbing from that single worker cell to multi-worker decomposition happens in three ordered stages — building the deterministic wave runner before the LLM planner that targets it. Full operator-perspective sequence and concurrency diagrams live in [diagrams/sluice-roadmap-and-ux.md](diagrams/sluice-roadmap-and-ux.md).
 
-1. **Backpressured Task Queue / Board Runner (`enqueue`, `tick`, `board`, `feedback`):**
-   - Because every run already begins at `StatusQueued` in `<git-common-dir>/sluice/runs/<id>/run.json`, adding an asynchronous queue later requires only:
-     - `sluice enqueue`: validate and save a `Run` in `StatusQueued` without stepping it.
-     - `sluice tick`: check `count(needs_human) < max_needs_human`, load the oldest `StatusQueued` run, and run the existing `Engine.Step` loop.
-     - `sluice feedback <id> "<note>"`: append human review notes to `Run`, increment budget by 1, set `StatusWriting`, and step.
-2. **Test-vs-Implementation Role Split (`TestOnlyMask` → `ImplOnlyMask`):**
-   - Because every agent invocation already takes a `TurnSpec` with a `FileMask`, dividing test authoring from production coding requires no new adapter interfaces:
-     - `TestOnlyMask`: `Allow: ["**/*_test.go", "**/testdata/**"]`, `Deny: protected`
-     - `ImplOnlyMask`: `Allow: allowed`, `Deny: append(protected, "**/*_test.go")`
-   - An optional `test-first` workflow simply runs a test-authoring state before `writing`, making it physically impossible for the implementation agent to weaken or delete the tests to force a green floor.
+### Stage 1 (`v0.1`) — Finish One Hardened Worker Cell
+Before running anything in parallel, one live worker cell has to hold its own boundaries end-to-end:
+- **Wired on `main` today:** `Engine.Step` state machine, atomic `run.json` store, `Setpgid` process-group `verify` floor, git worktree `-z` porcelain `FileMask` check, `os.OpenRoot` reviewer citation verification, `FakeCLI`, and CLI verbs (`run`, `status`, `resume`, `land`, `drop`, `help`).
+- **Remaining to close `v0.1`:** live `claude`, `codex`, and `gemini` CLI adapters (`internal/agent`), cross-vendor credential and `SSH_AUTH_SOCK` environment scrubbing, OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) enforcing `ReviewerMask` and `protected_paths` during execution, `internal/architecture` conformance tests, and persisted per-attempt agent stdout/stderr logs under `<git-common-dir>/sluice/runs/<id>/`.
+
+### Stage 2 (`v0.2`) — Wave Manifest, Parallel Worker Pool & Sibling Rebase Bus
+Replaces manual one-TOML-per-terminal execution with deterministic wave dispatch over a `plan.toml` manifest (`[[waves]]` of `Task`s), testable offline under `go test -race` using `FakeCLI`:
+1. **Static disjoint-`FileMask` check per wave:** Borrowing `kojah/gohawk`'s rule that parallel writers require non-overlapping code ownership up front, `sluice` rejects any parallel wave whose sibling tasks declare overlapping `AllowedPaths` before spawning a subprocess. Shared types and interfaces run in Wave 1; independent leaf packages fan out in Wave 2.
+2. **Locked admission & concurrent worker pool:** A file lock (`flock`) around `RunStore` serializes duplicate-ID and `max_needs_human` admission checks while a `sync.WaitGroup.Go` pool drives up to `max_parallel` `Engine.RunUntilStop` loops concurrently across `<git-common-dir>/sluice/worktrees/<id>`. Inline flags on `sluice run` (`-id`, `-goal`, `-allow`) remove TOML file ceremony for one-off single tasks.
+3. **Sibling rebase & 0-token re-verification on `land`:** Parallel worktrees branch from the same `BaseSHA`, so disjoint file edits can still collide semantically when merged. Whenever one branch lands onto `base_branch`, `sluice` rebases remaining sibling branches onto the new `base_branch` HEAD and re-runs `Config.Verify` (spending zero model tokens) before marking them ready to merge.
+
+### Stage 3 (`v0.3`) — Top-of-Funnel Spec & Wave Decomposer (`sluice plan`)
+Adds the top of the funnel once `v0.2`'s `plan.toml` target format and rebase mechanics exist:
+- `sluice plan "<goal>"` invokes a read-only Architect turn inside the repository using the existing `ReviewerMask()` (`Allow: nil`), reading code, `AGENTS.md`, and negative-memory files (`docs/rejected.md`).
+- Emits a concise specification and a `plan.toml` wave manifest verified by `v0.2`'s task-ID and disjoint-`FileMask` checks.
+- **Stops at an explicit human spec checkpoint** rather than launching workers automatically. `cyberwitchery/cwl-agents` demonstrated that unattended cron topic selection can open 235 PRs in a month and overwhelm review, while `MaterializeInc/materialize` and `blinker` kept scope cuts and upfront design in human hands. Operators edit or approve `plan.toml` before running `sluice up -plan plan.toml`.
+
+### Additional Concurrency Seams Unlocked by `TurnSpec` + `FileMask`
+Because `TurnSpec` pairs every subprocess call with an explicit `FileMask` and clean checkpoint commits, parallelization also plugs into three narrower places without altering `Engine.Step`:
+- **Concurrent Multi-Vendor Review Quorum:** Multiple read-only `ReviewerMask()` reviewers (for example, `codex` and `gemini` simultaneously) can inspect the same clean `HeadSHA` worktree concurrently with zero file contention, unioning surviving citations via `VerifyFindings` (`leftshiftlabs/anastro`'s `N`-distinct-approvals gate).
+- **Parallel Read-Only Recon Scouts (`v0.3`):** `sluice plan` can fan out concurrent `ReviewerMask()` scout turns across separate directory trees before synthesizing `plan.toml`.
+- **Test-vs-Implementation Role Split (`TestOnlyMask` → `ImplOnlyMask`):** Both presets already exist in `internal/orchestrator/mask.go` (`TestOnlyMask` allows `**/*_test.go` and `**/testdata/**`; `ImplOnlyMask` adds `**/*_test.go` to `Deny`), allowing an optional test-authoring pass that the implementation writer cannot weaken or delete.
 
 ---
 
