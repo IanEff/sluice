@@ -1,0 +1,124 @@
+# What makes a change ready for human review?
+
+**Accepted design, not a description of the current binary.** [Design §§3–7](design.md#3-run-lifecycle) describe the running loop. The work IDs below match the [implementation handoff](https://github.com/IanEff/sluice/pull/1#issuecomment-7778902838). A1–A3, B1 and accurate support claims come first. Finish the single-worker evaluation and recovery work before adding parallel dispatch.
+
+`needs_human` should tell the operator which change was evaluated, what passed, what the independent reviewer found and what remains uncertain. It is not a claim of correctness or permission to merge. A failure should tell the operator whether to change the code, fix the environment or make a decision about retrying.
+
+## Evaluation sequence
+
+```mermaid
+flowchart TD
+    P[Check prerequisites for both roles and the floor] --> B[Provision and verify BaseSHA]
+    P -->|Prerequisite missing| H[Report why evaluation could not complete]
+    B -->|Red or unavailable| H
+    B -->|Green| W[Steer writer from known checkpoint]
+    W --> C{Checkpoint decision}
+    C -->|No change or scope violation| V[Code or policy veto]
+    C -->|Accepted| F[Verify candidate SHA]
+    F -->|Could not evaluate| H
+    F -->|Check failed| R{Repair budget left?}
+    F -->|Green| I[Independent review of base to candidate]
+    I -->|Inconclusive| H
+    I -->|Verified blocking finding| R
+    R -->|Yes| W
+    R -->|No| V
+    I -->|Approval with no kept blockers| N[Present evidence to human]
+```
+
+These are decisions, not proposed names for persisted states. Infrastructure failures can stop any stage. Never send a harness failure to the writer as a repair instruction.
+
+## Execution and failure attribution (A1–A3)
+
+Today `Confiner.Wrap` returns host argv. Replace that **caller-facing** interface with a shared executor for live turns and verification. Keep the existing policy renderers behind it. Do not add a hypothetical guest backend.
+
+| Owner | Responsibility |
+|---|---|
+| CLI | Select execution environment and wire consumers. |
+| Vendor adapter | Declare role requirements, select arguments for the confirmed mode, specify login needs and interpret vendor output. |
+| Verifier | Specify ordered checks, shared deadline, bounded output tail and short-circuit rules. |
+| Executor | Prepare workspace view, executable, environment and scratch; start and supervise the intended command; capture output, cancel, clean up and report what ran. |
+| Pure engine | Decide whether the result warrants repair, review, refusal or human attention. No backend or subprocess knowledge. |
+
+The outcome must distinguish setup failure, command-start failure, completed pass or failure, deadline expiry and caller cancellation. A wrapper exit code alone cannot establish that the check ran. Unknown origin is infrastructure failure (exit `2`). Keep timeout distinct from a completed red check and cancellation distinct from either. Record the timeout policy explicitly before allowing it to consume a repair attempt.
+
+**Regression:** use the same nonzero exit for a wrapper that fails before launching the check and for a check that runs and fails. The first halts at verification with `HaltInfra`, unchanged checkpoint and attempt, no reviewer or further writer. The second permits repair and ends in exit `1` at the cap. Exercise cancellation, deadline, output bounds and cleanup through both scripted and real process tests.
+
+## Baseline and prerequisites (C1)
+
+Before spending writer tokens, check the known prerequisites of **both** roles and the floor without paid invocations. State what the repository must provide: toolchain, cached dependencies, generated inputs, service fixtures and writable output locations. Report incompatible requirements rather than silently weakening checks. Preflight cannot guarantee later service availability.
+
+Run the configured checks on the clean `BaseSHA` under the same execution contract as the candidate. Store that result separately from attempt 1. A failing base and a floor that could not start need different explanations; neither spends an attempt or vetoes the task's code. A green baseline makes a later failure comparable, not proof of causation. Test missing reviewer prerequisites, red and unavailable baselines, green base followed by candidate repair, and reuse versus invalidation after restart.
+
+## Four separate policies (C3)
+
+| Question | Decision |
+|---|---|
+| What work did the person authorize? | Task goal and declared path ownership. |
+| What can the process do while it runs? | Role and backend execution policy. This is not an exact implementation of logical globs; see [design §7](design.md#7-the-kernel-sandbox). |
+| What changes may enter the branch? | The workspace checks the resulting Git changes against `FileMask` before accepting a checkpoint. |
+| Does the accepted change meet the goal? | Independent review of the actual diff, repository context and task, after deterministic checks. |
+
+### Evidence of support
+
+This is the evidence reported for the current branch, not a promise of parity. An adapter test proves wiring, not live capability. A skipped backend test is not a backend pass.
+
+| Configuration | Evidence available | Still needed |
+|---|---|---|
+| macOS Seatbelt | Host kernel tests and a confined demo floor | Full live cross-vendor repair cycle |
+| Linux bubblewrap | Argument construction tests | Required-backend CI and live run |
+| Codex writer on macOS | Live canary with CLI 0.178.0 | End-to-end task evidence |
+| Claude and agy writers | Adapter tests | Live turns by vendor and OS |
+| Codex, Claude and agy reviewers | Adapter wiring, scripted verdict tests | Live diff and unchanged-caller inspection by vendor and OS |
+| Scripted fake | Offline repair, citation filtering, refusal and resume | Not evidence of model quality |
+
+Report backend-required CI separately from default offline tests. Record actual OS, backend, role, CLI and pinned model for live runs. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag.
+
+## Measuring review quality (C2)
+
+A matching quote establishes that a cited line exists. It does not establish that the claim is correct or that an approving reviewer inspected the change. Demonstrate access to the actual diff **and unchanged callers** for each advertised reviewer configuration. Missing essential access makes review inconclusive; a checklist or valid JSON cannot substitute for that capability.
+
+Build small, hand-reviewed repositories with compiling defects and clean controls. Include wrong caller wiring, an unused parsed option, a cross-package contract regression, incorrect retry accounting, an omitted acceptance criterion and a reintroduced rejected design. Specify expected defects and acceptable evidence locations before scoring. Accept equivalent substantiated findings, not just expected wording.
+
+Test scoring offline with scripted verdicts. Report detections and misses against known defects, false positives on controls, dropped citations, invalid responses and declared gaps separately. Preserve sample counts, fixture revision, prompt, model and CLI versions so changes can be compared. Do not count an unavailable review as a clean result. These measurements describe the configuration, not a guarantee about an individual approval.
+
+## Durable evidence and compatibility (A3, B1, C4)
+
+Use one versioned run record. `status <id>` should explain the chain from goal and allowed scope through base and baseline, each starting and resulting SHA, changes, actual checks, reviewer identity, verdict, kept and dropped findings, unchecked work and stop reason. Label stale or missing evidence. Record execution mode, attempted versus started, elapsed time, known exit status and sanitized diagnostics even on failure. Preserve per-attempt detail alongside deduplicated run summaries. Keep bounded status separate from per-attempt transcripts; specify retention and sanitization before persisting output.
+
+The current schema-1 reader rejects unknown fields. Old embedded configs can contain `require_kernel_sandbox`; newer ones use `allow_unsandboxed`. One unreadable record can break listing and therefore admission. Support both historical shapes deliberately: legacy true requires confinement, and false or absent must not silently grant opt-out. Preserve explicit current settings. Reject contradictory records, unknown fields and unsupported versions with actionable errors. TOML compatibility is a separate decision.
+
+Test hand-reviewed historical fixtures through load, list, status, eligible resume, admission alongside history and save/reload. Golden-test successful, halted and resumed status after reopening the store, including a later check failing to start after an earlier one completed.
+
+## Recovery matrix (B2)
+
+Atomic replacement of `run.json` protects the file, not the interval between a side effect and its save. Persist intent before effects and completion evidence afterwards. Reconcile with Git and the store under exclusive ownership. A stage name alone is not proof of completion.
+
+| Interrupted operation | Evidence to reconcile | Recovery decision |
+|---|---|---|
+| Provision | Task identity, expected branch, worktree and base | Adopt a matching provision or finish missing work. Stop on ambiguous ownership. |
+| Baseline | Base SHA, evaluation inputs and completed result | Reuse only matching evidence; otherwise run the missing evaluation. |
+| Writer before checkpoint | Attempt identity, starting SHA, worker liveness and turn completion | Exclude a live worker first. Restore the recorded checkpoint or initial base only when safe. Disclose uncertain paid work before replay. |
+| Checkpoint committed before save | Recorded intent, branch history, parent and matching accepted change | Adopt a provably matching commit without another writer turn. Stop on divergence. |
+| Candidate verification | Candidate SHA, ordered checks, environment inputs and results | Reuse a matching completed floor; never treat partial results as green. |
+| Review | Base and candidate SHAs, reviewer inputs, durable verdict and citations | Reconcile matching evidence. If completion is uncertain, ask before spending again. |
+| Land or drop | Operator decision, expected branch, worktree and capacity state | Complete missing cleanup only; preserve the land/drop distinction and release capacity once. |
+
+Inject interruptions before and after effects and on failed saves. Restart with a fresh engine and store against a temporary Git repository. Assert no duplicate commit, lost attempt, concurrent resume or silent paid replay. Changed evaluation inputs or a rebased SHA invalidate prior evidence.
+
+### Retry decisions (B3)
+
+| Situation | Allowed next action |
+|---|---|
+| Interrupted operation | Reconcile using the matrix before continuing. |
+| Transient infrastructure failure | Retry the failed evaluation after prerequisites are restored; do not spend a repair attempt. |
+| Re-evaluate an unchanged candidate | Require an explicit decision and retain the prior result. |
+| Policy violation or no change | Stop. Ordinary resume is not authorization for another writer turn. |
+| Budget exhausted | Require recorded operator authorization for additional work; never reset the budget implicitly. |
+
+Compare each writer result with that turn's starting `HeadSHA`, not always `BaseSHA`. Test a successful first edit followed by an empty repair: preserve attempt 1, stop without redundant verification or review. Exercise each decision through CLI and store reload.
+
+## Hard review capacity (B4, before parallel dispatch)
+
+`active reservations + needs_human <= max_needs_human`. Reserve atomically with duplicate-ID admission across all dispatchers. `max_parallel` limits running workers separately. Convert a reservation to a waiting item on approval, never count both. Release on terminal cleanup or halt; reacquire before resuming work. Reconcile uncertain ownership after a crash before freeing capacity. A re-evaluation must not double-count the same task.
+
+Test two independent dispatchers with cap 2, one waiting item and four candidates: admit at most one. Cover cancellation, competing resumes, restart and repeated cleanup. A lock around counting finished items alone does not enforce this limit.

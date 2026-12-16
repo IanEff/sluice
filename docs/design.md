@@ -1,20 +1,22 @@
 # sluice: design
 
-`sluice` is a coding-agent orchestrator in Go that owns the whole loop around a writer agent: it provisions an isolated git worktree, steers a pinned writer CLI from one vendor, confines it in an OS kernel sandbox, runs the repository's own checks, has a second vendor's CLI review the result read-only across the full repository, and feeds failures back until the work is ready for a human or the retry budget runs out. Version one runs one task at a time and is nearly done. Version two runs many and does not exist yet.
+`sluice` is a coding-agent orchestrator in Go. Its job is to give a person evidence for deciding whether a change deserves review. A failure should distinguish bad code from an evaluation that could not run. Success should identify the evaluated commit, the checks and independent review it received, and what remains uncertain.
+
+The single-task write → verify → review loop runs today. The [evaluation and recovery contract](evaluation.md) defines the work still required before parallel dispatch. It is a design decision, not a claim about the current binary.
 
 The document is in three parts, split at the version line:
 
-- **Part I, version one (`v0.1`):** what is built and wired today, including the sandbox decision. Read [§2 (invariants)](#2-invariants) and [§7 (the sandbox)](#7-the-kernel-sandbox) first; they carry the safety argument and everything else hangs off them.
+- **Part I, version one (`v0.1`):** intended invariants, current implementation and [remaining work](#9-what-still-closes-version-one).
 - **Part II, version two (`v0.2`) and later:** what is designed and not written. Nothing in Part II exists in code.
 - **Part III, how we got here:** the abandoned first design, the options weighed at the reset, ideas recorded and not scheduled, and open questions.
 
-Background on the five external harnesses this borrows from is in [prior-art.md](prior-art.md). Diagrams: [sluice-c4.md](diagrams/sluice-c4.md) (context and package boundaries), [sluice-operations.md](diagrams/sluice-operations.md) (lifecycle, repair sequence, disk layout), [sluice-roadmap-and-ux.md](diagrams/sluice-roadmap-and-ux.md) (operator workflow today and after version two), and [sluice-architecture.excalidraw](diagrams/sluice-architecture.excalidraw).
+Background on the five external harnesses this borrows from is in [prior-art.md](prior-art.md). Diagrams: [sluice-c4.md](diagrams/sluice-c4.md) (context and package boundaries), [sluice-operations.md](diagrams/sluice-operations.md) (lifecycle, repair sequence, disk layout), [sluice-roadmap-and-ux.md](diagrams/sluice-roadmap-and-ux.md) (operator workflow today and after version two), and the historical [pre-sandbox canvas](diagrams/sluice-architecture.excalidraw).
 
 ---
 
 ## 1. What it is for
 
-`sluice` began as a question about wiring several coding agents together with `tmux send-keys`. The pattern people actually run is a file or database mailbox with tmux used only to wake an agent, and the field has since moved toward one sandbox per task where the branch is the message, a few bounded agents rather than a swarm, and a reviewer that is not the writer. `sluice` takes that shape and adds two constraints of its own.
+`sluice` began as a question about wiring several coding agents together with `tmux send-keys`. The pattern people actually run is a file or database mailbox with tmux used only to wake an agent, and the field has since moved toward one sandbox per task where the branch is the message, a few bounded agents rather than a swarm, and a reviewer that is not the writer. `sluice` takes that shape and adds four constraints of its own.
 
 1. **No vendor lock-in.** Writer and reviewer are interchangeable CLIs behind one interface (`claude`, `codex`, `agy`, and a scripted `fake`). The repository contract is `AGENTS.md`, which every one of them reads; a contract that only one vendor loads is not a contract.
 2. **Quality over throughput.** An agent is never the only grader of its own work, so the reviewer is a different vendor by default. Anything a compiler, test, or script can check runs before any model sees the change and costs zero tokens.
@@ -23,23 +25,24 @@ Background on the five external harnesses this borrows from is in [prior-art.md]
 
 ## 2. Invariants
 
-Numbered so a review can cite them.
+These are design requirements, numbered so a review can cite them. §§3–7 describe the implementation; §9 identifies gaps.
 
-1. **`sluice` owns `git`; agents only edit files inside a `FileMask`.** Before every agent turn the task's worktree (branch `sluice/<id>`) is clean at a known commit. Agents never commit, push, switch branches, or touch `.git`. After the agent exits, `sluice` checks every added, modified, and deleted path against that turn's `FileMask`; a violation wipes the worktree back to the checkpoint and fails the turn. Valid writer edits become a checkpoint commit (`sluice(<id>): attempt <N>`) made by `sluice`.
-2. **Every state transition is persisted atomically.** `<git-common-dir>/sluice/runs/<id>/run.json` is rewritten through a temp file and `os.Rename` after each step, so an interrupted run resumes from its last checkpoint without re-spending earlier turns.
+1. **`sluice` owns `git` and accepts only in-scope checkpoints.** Task ownership, execution restrictions, checkpoint acceptance and review are [separate decisions](evaluation.md#four-separate-policies-c3). Before every agent turn the task's worktree (branch `sluice/<id>`) is clean at a known commit. Agents never commit, push, switch branches, or touch `.git`. After the agent exits, `sluice` checks every added, modified, and deleted path against that turn's `FileMask`; a violation wipes the worktree back to the checkpoint and fails the turn. Valid writer edits become a checkpoint commit (`sluice(<id>): attempt <N>`) made by `sluice`.
+2. **Persist transitions and reconcile interrupted effects.** Replacing `<git-common-dir>/sluice/runs/<id>/run.json` through a temp file and `os.Rename` is atomic. Git operations and paid turns are not atomic with that save. Recovery must establish what completed before repeating work.
 3. **Models are pinned.** An empty model string or a floating `*-latest` alias is refused at config validation. One studied harness had an upstream alias bump triple its PR length and move its reviewer's revise rate from 11% to 49% without anyone changing a line.
 4. **Writer and reviewer are different vendors** unless `allow_same_vendor = true`, which exists for the offline `fake` tests.
-5. **Deterministic checks first.** A red `verify` floor sends the failure straight back to the writer and the reviewer never runs.
+5. **Deterministic checks first.** Establish a healthy base before writing. Only a completed, failing candidate check warrants code repair. A missing or inconclusive evaluation stops the run; neither outcome goes to review.
 6. **Fail closed.** A reviewer that crashes, times out, writes a file, or emits missing or malformed JSON halts the run. No error is ever rounded up to an approval.
 7. **Every live agent turn and every `verify` command runs inside the OS kernel sandbox**, and a host without one halts the run unless `sluice.toml` sets `allow_unsandboxed = true`. `--dangerously-skip-permissions` is never passed, and `codex --sandbox danger-full-access` is built only when `sluice`'s own sandbox wraps the turn.
 8. **`internal/orchestrator` imports only the standard library** and performs no subprocess, disk, or network I/O. `internal/architecture` enforces this with tests.
-9. **What wasn't checked is recorded.** Missing steering files, an unsandboxed turn, and anything a reviewer says it did not look at go into `Run.NotChecked`, which `sluice status` prints.
+9. **Record what was and wasn't checked.** Tie results to the evaluated SHA and preserve execution conditions even on failure. `Run.NotChecked` summarizes missing steering files, unconfined execution and reviewer-declared gaps.
+10. **Human review capacity is a hard limit.** Before parallel dispatch, count both active reservations and finished work awaiting review (§10).
 
 ---
 
 # Part I: Version one (`v0.1`), one hardened worker cell
 
-One hand-written `task.toml` drives one foreground `sluice run` against one worktree. Everything in Part I is wired on this branch and covered by `go test -race ./...` unless a sentence says otherwise.
+One hand-written `task.toml` drives one foreground `sluice run` against one worktree. The following lifecycle is current: it does not yet run a baseline or reserve capacity.
 
 ## 3. Run lifecycle
 
@@ -95,7 +98,7 @@ sluice help   [<command>]
 | `1` | Code or policy veto | `verify` or review still failing at `max_attempts`, empty writer diff, or `FileMask` violation |
 | `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, reviewer crash, timeout, or malformed JSON |
 
-Keeping `1` and `2` apart is deliberate: a veto says the code is wrong, a refusal says the harness could not judge it, and a script driving `sluice` needs to tell them apart.
+Keeping `1` and `2` apart is deliberate: a veto is a code or policy judgment; a refusal means the harness could not judge. Today a nonzero wrapper exit can look like a failing repository check even when the check never started. [Execution outcomes](evaluation.md#execution-and-failure-attribution-a1a3) must distinguish them before spending a repair attempt.
 
 ## 5. Packages and dependency direction
 
@@ -141,13 +144,13 @@ Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `intern
 
 ### Review is repo-aware
 
-The reviewer runs inside the real worktree under `ReviewerMask`, in a fresh context, with read-only tools. It can read whole files, callers and callees, interfaces in sibling packages, `AGENTS.md`, and `git diff <BaseSHA>..HEAD`. It answers with strict JSON:
+The reviewer runs in the worktree under `ReviewerMask` in a fresh context. The prompt requests inspection of `git diff <BaseSHA>..HEAD`, whole files, callers, callees, sibling interfaces and steering docs. A request is not evidence of coverage. The expected reply is strict JSON:
 
 ```json
 {"verdict":"approve|revise","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}
 ```
 
-`ParseReviewVerdict` rejects anything else. The verdict that counts is `approve` with zero *kept* blocking findings; a hallucinated citation cannot block a change and cannot be used to approve one either.
+Acceptance requires `approve` with zero *kept* blocking findings. A `revise` with no verified blockers halts as infrastructure failure. A matching citation establishes that the quoted source exists, not that the claim is correct. An approval need not include findings. [Reviewer evaluation](evaluation.md#measuring-review-quality-c2) tests whether a configuration actually detects known defects.
 
 ## 7. The kernel sandbox
 
@@ -163,21 +166,21 @@ Three host facts collide whenever something wraps `claude`, `codex`, and `agy` i
 
 ### The first attempt and why it was discarded
 
-The first cut lived in `internal/workspace`. It built vendor argv first, blind to whether a sandbox would wrap it, so it always asked `codex` and `agy` to sandbox themselves; the workspace package then sniffed vendor names to work around the nesting error. On macOS it skipped `sluice`'s sandbox entirely for `codex` and `agy` (so protected paths were unenforced mid-turn and the "require a sandbox" setting was silently bypassed) and opened a persistent write hole into the real `~/.claude` for `claude`, even on read-only review turns. That hole is the "code that runs later" problem from `blinker`: a compromised turn can plant a hook that runs unsandboxed in the operator's next terminal. On Linux, every CLI and every mid-turn `go test` would have hit `EROFS` on the read-only host home. Separately, the profile left all of `$HOME` readable, gitignored files a writer created escaped the mask check, and the `verify` floor ran writer-produced code on the host with the operator's full environment.
+The first cut lived in `internal/workspace`. It built vendor argv first, blind to whether a sandbox would wrap it, so it always asked `codex` and `agy` to sandbox themselves; a discarded, uncommitted workaround then inspected vendor names in the workspace package. On macOS that workaround skipped `sluice`'s sandbox entirely for `codex` and `agy` (so protected paths were unenforced mid-turn and the "require a sandbox" setting was silently bypassed) and opened a persistent write hole into the real `~/.claude` for `claude`, even on read-only review turns. That hole is the "code that runs later" problem from `blinker`: a compromised turn can plant a hook that runs unsandboxed in the operator's next terminal. On Linux, every CLI and every mid-turn `go test` would have hit `EROFS` on the read-only host home. Separately, the profile left all of `$HOME` readable, gitignored files a writer created escaped the mask check, and the `verify` floor ran writer-produced code on the host with the operator's full environment.
 
 ### Options weighed
 
 | | Cooperative vendor flags only | Hybrid: vendors self-sandbox, `sluice` wraps `claude` | **One outer sandbox owned by `sluice` (taken)** | Container or microVM now |
 |---|---|---|---|---|
-| Kernel-enforced write mask | None for `claude`; mid-turn gaps for the others | `claude` only | All three vendors, macOS and Linux | All three, via bind mounts |
+| Execution-time write restrictions | None for `claude`; mid-turn gaps for the others | `claude` only | Role-specific policy; full logical mask checked at checkpoint | Depends on guest mounts |
 | Kernel read-only review | `codex` only | `claude` and `codex` | All three | All three |
 | Writes to real `$HOME` | Open for `claude` | Open for `codex` and `agy` | None; all writes land in a scratch tree | Host home absent |
-| Host secrets readable | Yes | Yes | Hidden by blacklist | Never mounted |
+| Host file visibility | Host defaults | Vendor-dependent | Selected paths hidden; other host files readable | Depends on guest mounts |
 | Subscription logins | Work | Break on Linux | Need staging per vendor | Hard; host keychain unreachable from a Linux guest |
 | Footprint | One binary | One binary, three trust models | One binary | Container runtime plus a maintained toolchain image on every machine |
-| Invariant 7 | Fails | Partial | Holds | Holds |
+| Intended coverage of invariant 7 | Fails | Partial | All live roles and checks | All live roles and checks |
 
-The outer sandbox won because it is the only single-binary option that holds invariant 7 for every vendor. `internal/sandbox` is built as the exact piece a container or microVM backend replaces later (§13). If staging logins turns out to be miserable, the fallback is the container runner with API keys, because the hybrid only looks like isolation: two of three vendors would sit outside the mask during the turn.
+The outer sandbox won because it lets one binary apply a common execution policy across adapters. This table compares designs, not tested configurations; see the [support matrix](evaluation.md#evidence-of-support). Today `Wrap` transforms host arguments. It does not abstract executable resolution, process supervision or guest filesystems (§13).
 
 ### What was built
 
@@ -205,7 +208,7 @@ No login means the turn halts before the CLI starts (`agent.ErrNoLogin`). [READM
 
 - Agent turns can read any host file not on the hidden list, sibling repositories included, and reach the network and anything on localhost.
 - Seatbelt starts from `(allow default)` and blacklists; a VM or container rootfs would not need a list.
-- Glob entries in `protected_paths` (`.github/**`) are enforced by the post-turn git check only; the kernel protects concrete paths. `bwrap` can only mount over paths that exist when the turn starts, so a `.github/` the writer creates is also caught after the turn.
+- `TurnPolicy` treats a literal directory with a trailing `/**` such as `.github/**` as a concrete path. Other wildcard patterns are checked at checkpoint acceptance. `bwrap` can only mount over paths that exist when the turn starts, so a `.github/` the writer creates is also caught after the turn.
 - Linux has no unix-socket filter; abstract-namespace sockets stay reachable while the network is open.
 
 The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. No live `claude` or `agy` turn and nothing under `bwrap` has run yet.
@@ -218,12 +221,15 @@ Version one was built pure core first, fakes before live vendors: domain types a
 
 ## 9. What still closes version one
 
-- **Persisted turn transcripts.** Writer and reviewer `stdout`/`stderr` per attempt under `<git-common-dir>/sluice/runs/<id>/`. Today they are buffered and gone when the turn ends.
-- **Live canaries for `claude`, and anything at all under Linux `bwrap`.**
-- **Resume of a run left in `writing`** by a dead process (§3).
-- **One live cross-vendor dogfood run** of `sluice` on its own repository.
+The [evaluation contract](evaluation.md) is the acceptance plan. These changes are **not wired yet**:
 
-Version two does not start until these land. Parallel workers multiply every flaw in the single cell.
+1. **Attribute outcomes.** Share an executor between live turns and verification. Preserve failure causes and execution disclosures. Migrate old run records before extending the evidence schema.
+2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
+3. **Recover deliberately.** Reconcile effects with durable state, reject empty repairs relative to the starting checkpoint, and distinguish resume from authorization to spend more.
+4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
+5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Retain sanitized per-attempt transcripts separately; today stdout and stderr are buffered but not archived.
+
+Do not start parallel workers until the single-worker decisions are explainable and recoverable.
 
 ---
 ---
@@ -240,11 +246,11 @@ Version one leaves all decomposition to the operator, one `task.toml` per termin
 
 1. **`plan.toml`**, ordered `[[waves]]` of `Task`s, decoded by `internal/config`. Shared types and interfaces go in an early wave that runs alone; independent leaf packages fan out in a later one.
 2. **Disjoint masks per wave, checked before anything spawns.** Sibling tasks in one wave must declare non-overlapping `allowed_paths`, or the plan is refused. This is `gohawk`'s rule that parallel writers need non-overlapping ownership agreed up front, made mechanical.
-3. **Locked admission and a worker pool.** A file lock (`flock`) around the store serializes the duplicate-ID and `max_needs_human` checks; a `sync.WaitGroup.Go` pool runs up to `max_parallel` `Engine.RunUntilStop` loops at once, each in its own worktree. `sluice up -plan plan.toml` starts it.
+3. **Reserve review capacity before dispatch.** Under one store lock, check duplicate IDs and reserve a slot so `active reservations + needs_human <= max_needs_human`. Convert the reservation on approval. [Capacity accounting](evaluation.md#hard-review-capacity-b4-before-parallel-dispatch) applies to single tasks, resumes and waves alike. Separately, `sluice up -plan plan.toml` runs up to `max_parallel` workers in their own worktrees.
 4. **Inline task flags.** `sluice run -id … -goal … -allow …` for one-off tasks without a file.
-5. **Sibling rebase on `land`.** Sibling branches start from the same `BaseSHA`, so disjoint edits can still break each other semantically. When one lands on `base_branch`, the others are rebased onto the new head and `Config.Verify` re-runs, at zero model tokens, before they are offered for merge.
+5. **Sibling rebase on `land`.** Sibling branches start from the same `BaseSHA`, so disjoint edits can still break each other semantically. When one lands on `base_branch`, rebase the others onto the new head. Re-establish the baseline and run deterministic checks before review. An approval tied to the old SHA is not approval of the rebased candidate.
 
-The engine does not change. Every run already starts in its own `queued` record and worktree, which is the property this was designed around in the first place: the 2026-12-12 design chose a single-task loop on a resumable state machine so that a queue could be added later as plumbing.
+Reuse the single-task loop. Admission, recovery and evidence invalidation are part of the scheduling contract, not just worker-pool plumbing.
 
 ## 11. `v0.3`: `sluice plan`
 
@@ -254,7 +260,7 @@ The engine does not change. Every run already starts in its own `queued` record 
 
 ## 12. Concurrency seams the design already allows
 
-Because every `TurnSpec` carries its own `FileMask` and every review happens on a clean checkpoint commit, three more kinds of parallelism fit without touching `Engine.Step`:
+A mask per turn and a known checkpoint make three more designs worth considering. None is a working execution mode today:
 
 | Seam | How | Borrowed from |
 |---|---|---|
@@ -266,7 +272,7 @@ The masks for the third seam are in `internal/orchestrator/mask.go` and tested; 
 
 ## 13. Further out
 
-- **A container or microVM backend for `internal/sandbox`.** The long-term isolation target is a guest where the host filesystem does not exist (an OCI container first, Firecracker after). `internal/sandbox` takes a vendor-neutral `Policy` and knows no vendor names precisely so that this swap changes no caller. The cost is the one that ruled it out for version one: a runtime on every machine, a toolchain image to maintain, and no host keychain logins.
+- **A container or microVM execution environment.** A guest would require its own workspace mapping, toolchain, supervision and failure reporting. Evaluate it against the shared executor contract rather than assuming a host argv wrapper is interchangeable. The cost is the one that ruled it out for version one: a runtime on every machine, a toolchain image to maintain, and no host keychain logins.
 - **A board runner.** The reset named a backpressured queue with `enqueue`, `tick`, and `board` verbs as where the single-task loop grows. Version two's wave runner is the first concrete step toward it; the board verbs themselves are not scheduled.
 
 ---
@@ -292,7 +298,7 @@ Several of its ideas carried straight into version one:
 | Citation filter with `missing_file` / `line_oob` / `quote_mismatch` drop reasons | `VerifyFindings`, widened from diff hunks to the whole worktree |
 | A mandatory record of what was not checked | `Run.NotChecked` |
 | One canonical JSON record under `<git-common-dir>/sluice/` | `run.json` |
-| Exit `1` for a veto, `2` for a refusal, never confused | §4 |
+| Exit `1` for a veto, `2` for a refusal | §4 describes the remaining attribution gap |
 | Pinned models, `*-latest` refused | Invariant 3 |
 | Conformance tests for package boundaries in `internal/architecture` | §5 |
 
@@ -301,7 +307,7 @@ Others did not carry over, and are not scheduled:
 - **The shaper.** A band computed from change size and blast radius (floor only below 80 lines and 3 files, review forced for paths like `cmd/**`) to keep the gate out of the way on small changes. Version one reviews every change that passes the floor.
 - **The loosened-test tripwire.** A `go/ast` comparison of each `Test*` function before and after, flagging a diff that changes code while removing assertions, shrinking a test table, or editing expected values. It never vetoed; it flagged and recorded its blind spot. The test/implementation split in §12 attacks the same problem by making tests unwritable during the implementation pass.
 - **A content-addressed record cache** keyed on the diff hash, so re-checking an unchanged tree cost nothing.
-- **Calibration against a replay of known defects** with a kill criterion written in advance: if the packet reviewer caught fewer known defects than the existing tool-using reviewer, or raised any false finding, stop. It was never run, because the direction was dropped first.
+- **The original packet-reviewer comparison** (distinct from the repo-aware evaluation in §9) with a kill criterion written in advance: if the packet reviewer caught fewer known defects than the existing tool-using reviewer, or raised any false finding, stop. It was never run, because the direction was dropped first.
 
 ## 16. Options weighed at the reset
 
@@ -313,7 +319,7 @@ On 2026-12-12 three orchestrator shapes were on the table:
 | 2. Backpressured queue / board runner | Many queued tasks drained against a review-capacity cap | Deferred; version two is the first step (§10, §13) |
 | 3. Role-split pipeline | Test agent → implementation agent → read-only reviewer, each path-masked | Deferred; the split survives as the mask presets in §12 |
 
-Three ways to build option 1 so it could grow into option 2 were weighed next: a resumable `run.json` state machine; a pure in-memory loop with a maildir queue added later; or a unified `TurnSpec` plus `FileMask` seam. The design takes the first and third together. The state machine makes a queue a matter of plumbing, and the mask-carrying turn spec is what makes read-only review work on day one and leaves room for the role split.
+Three ways to build option 1 so it could grow into option 2 were weighed next: a resumable `run.json` state machine; a pure in-memory loop with a maildir queue added later; or a unified `TurnSpec` plus `FileMask` seam. The design takes the first and third together. The state machine gives the queue a unit of work. It does not reserve capacity or reconcile interrupted effects on its own.
 
 ## 17. Ideas recorded, not scheduled
 
@@ -323,7 +329,7 @@ Three ways to build option 1 so it could grow into option 2 were weighed next: a
 
 ## 18. Open questions
 
-- **How will we know `sluice` catches defects?** Version one has no outside oracle. The first design had one (the replay above); the orchestrator design does not yet. Recorded as a gap.
+- **What detection and false-positive rates justify recommending a reviewer configuration?** The fixture and scoring approach is settled (§9); thresholds and sample sizes are not.
 - **`agy` login.** An API key works today. The alternative, letting `agy` turns reach the keychain, would expose every vendor's stored token to that turn.
 - **`codex` version floor.** The models available to the account used for the canary need `codex` 0.178.0 or newer; older installs fail before the sandbox matters. Nothing in `sluice` checks the version.
 - **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified.

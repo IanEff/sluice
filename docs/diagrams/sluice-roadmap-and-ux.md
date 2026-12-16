@@ -2,7 +2,7 @@
 
 Today `sluice` executes the bottom half of an orchestrator: one hand-authored `task.toml` drives one blocking `sluice run` process inside one linked git worktree (`sluice/<id>`). Everything above `task.toml` — turning a rough prompt into a spec, splitting work into non-overlapping file boundaries, running sibling tasks concurrently, and rebasing in-flight branches when a sibling lands — is still done by the human at the keyboard.
 
-This document maps the operator experience today against the staged path from `v0.1` (one hardened worker cell) through `v0.2` (deterministic wave dispatch and sibling rebase) to `v0.3` (read-only spec and wave decomposition via `sluice plan`), along with the concurrency seams already built into `FileMask` and `Engine.Step`.
+First make the single-worker outcome explainable and recoverable. The [evaluation contract](../evaluation.md) defines the missing `v0.1` work between today's loop and the planned wave runner (`v0.2`) and planner (`v0.3`).
 
 ---
 
@@ -12,12 +12,12 @@ In `v0.1`, the operator does all decomposition up front and dispatches one TOML 
 
 ```mermaid
 flowchart TB
-    subgraph Today["Today on main (v0.1 single-task pipe)"]
+    subgraph Today["Today: single-task loop"]
         direction TB
         T1["1. Operator decomposes feature by hand\nand writes task.toml (id, goal, allowed_paths)"]
         T2["2. Operator runs: sluice run -task task.toml\n(1 foreground process, 1 worktree)"]
         T3["3. Engine.RunUntilStop:\nwrite (WriterMask) -> verify (0 tokens) -> cross-vendor review"]
-        T4["4. Stops at needs_human (cap: max_needs_human = 2)\nOperator inspects sluice status <id>, merges sluice/<id>, runs sluice land <id>"]
+        T4["4. Stops at needs_human (admission checks finished work only)\nOperator inspects sluice status <id>, merges sluice/<id>, runs sluice land <id>"]
         T1 --> T2 --> T3 --> T4
     end
 
@@ -28,7 +28,7 @@ flowchart TB
         P3["3. HUMAN SPEC CHECKPOINT\nOperator edits or approves plan.toml (scope never auto-launches)"]
         P4["4. Operator runs: sluice up -plan plan.toml\nWave 1 (shared types) runs serially -> lands on base_branch"]
         P5["5. Wave 2 fans out K parallel workers across disjoint packages\n(flock-guarded RunStore, bounded by max_parallel & max_needs_human)"]
-        P6["6. As sibling branches land on base_branch,\nremaining branches auto-rebase and re-run Config.Verify (0 tokens)"]
+        P6["6. As sibling branches land on base_branch,\nrebase siblings and renew evidence for the changed SHAs"]
         P1 --> P2 --> P3 --> P4 --> P5 --> P6
     end
 
@@ -44,7 +44,7 @@ flowchart TB
 
 ## 2. Developer Terminal Sequence Across a Two-Wave Feature (`v0.2` + `v0.3`)
 
-Planned end-to-end interaction once `sluice plan` (`v0.3`) feeds the `v0.2` wave runner. Notice where the human sits: at **spec approval** (before writer tokens are spent) and at **branch landing** (paced by `max_needs_human`), never babysitting retries or manual worktree rebases in between.
+Planned end-to-end interaction once `sluice plan` (`v0.3`) feeds the `v0.2` wave runner. Notice where the human sits: at **spec approval** (before writer tokens are spent) and at **branch landing** (paced by `max_needs_human`), with explicit decisions required for uncertain replay or extra repair budget.
 
 ```mermaid
 sequenceDiagram
@@ -55,7 +55,7 @@ sequenceDiagram
     participant Pool as Wave Dispatcher (flock + worker pool)
     participant WA as Worker A (sluice/store-idx)
     participant WB as Worker B (sluice/cli-flags)
-    participant Floor as Verify Floor (Setpgid, 0 tokens)
+    participant Floor as Single-task evaluation
 
     Dev->>CLI: sluice plan "add indexed run lookup and status filter flag"
     CLI->>Arch: Invoke read-only in repo (AGENTS.md + steering_files)
@@ -68,33 +68,36 @@ sequenceDiagram
 
     rect rgb(235, 251, 238)
         Note over Pool,Floor: Wave 1 (Serial Foundation) — internal/orchestrator/**
-        Pool->>Floor: Run single-task write -> verify -> cross-vendor review
+        Pool->>Pool: Reserve one review slot
+        Pool->>Floor: Preflight, baseline, write, verify and review
         Floor-->>Dev: [orch-port] needs_human on sluice/orch-port
         Dev->>CLI: git merge sluice/orch-port && sluice land orch-port
     end
 
     rect rgb(255, 249, 219)
         Note over Pool,Floor: Wave 2 (Parallel Fan-Out) — disjoint FileMasks from updated main
+        Pool->>Pool: Reserve capacity for both tasks or defer excess work
         par internal/store/**
-            Pool->>WA: Engine.RunUntilStop (Writer -> Verify -> Review)
+            Pool->>WA: Evaluate from updated base through review
             WA-->>Pool: [store-idx] needs_human @ shaA
         and cmd/sluice/**
-            Pool->>WB: Engine.RunUntilStop (Writer -> Verify -> Review)
+            Pool->>WB: Evaluate from updated base through review
             WB-->>Pool: [cli-flags] needs_human @ shaB
         end
     end
 
     Dev->>CLI: git merge sluice/store-idx && sluice land store-idx
     CLI->>WB: Rebase sluice/cli-flags onto new main HEAD
-    CLI->>Floor: Re-run Config.Verify on rebased sluice/cli-flags (0 tokens)
-    Floor-->>Dev: [cli-flags] rebase clean & verify green — ready to merge
+    CLI->>Floor: Re-establish baseline and verify rebased candidate
+    Floor->>Floor: On green, obtain review for the new SHA
+    Floor-->>Dev: Present updated evidence or report why evaluation stopped
 ```
 
 ---
 
 ## 3. Four Places Parallelization Plugs Into Existing Seams
 
-Because `internal/orchestrator` already models every subprocess turn as `TurnSpec{Role, Pin, WorktreeDir, Prompt, Mask, Timeout}` (`internal/orchestrator/ports.go`) and commits a clean git checkpoint before verification and review (`internal/workspace/git.go`), concurrency drops in along four axes without redesigning `Engine.Step`:
+A per-turn mask and known checkpoint make these designs possible. None of the four workflows is wired today. Scheduling must preserve [hard review capacity](../evaluation.md#hard-review-capacity-b4-before-parallel-dispatch) and tie results to the evaluated commit.
 
 ```mermaid
 flowchart TB
@@ -121,7 +124,7 @@ flowchart TB
         S2 --> PlanOut
     end
 
-    subgraph Axis4["4. Split Test vs. Implementation Passes (mask.go wired today)"]
+    subgraph Axis4["4. Split test and implementation passes (presets only)"]
         TM["Test Writer Turn\nTestOnlyMask: **/*_test.go, **/testdata/**"]
         IM["Implementation Writer Turn\nImplOnlyMask: allowed_paths minus **/*_test.go"]
         TM -->|"Impl agent cannot weaken tests"| IM
@@ -129,28 +132,28 @@ flowchart TB
 
     classDef wired fill:#ebfbee,stroke:#2f9e44,color:#1e1e1e;
     classDef planned stroke-dasharray: 5 5,fill:#fff9db,stroke:#e67700,color:#1e1e1e;
-    class TM,IM wired;
+    class TM,IM planned;
     class W_A,W_B,W_C,Head,Rev1,Rev2,MergeV,S1,S2,PlanOut planned;
 ```
 
 | Axis | Shared state | What prevents collisions | Prior-art provenance |
 |---|---|---|---|
-| **1. Disjoint-`FileMask` Task Waves (`v0.2`)** | Separate worktrees (`<git-common-dir>/sluice/worktrees/<id>`); shared `runs/` directory | Static check rejects overlapping `AllowedPaths` within a wave; `flock` serializes `RunStore` backpressure checks; post-land rebase re-runs `Config.Verify` | `kojah/gohawk` bans parallel writers unless non-overlapping ownership is assigned first |
+| **1. Disjoint-`FileMask` Task Waves (`v0.2`)** | Separate worktrees (`<git-common-dir>/sluice/worktrees/<id>`); shared `runs/` directory | Static check rejects overlapping `AllowedPaths` within a wave; admission reserves review slots atomically; rebase invalidates prior evidence | `kojah/gohawk` bans parallel writers unless non-overlapping ownership is assigned first |
 | **2. Multi-Vendor Review Quorum (future)** | One clean worktree at `HeadSHA` | `ReviewerMask()` permits zero file writes (`Allow: nil`), reinforced by OS kernel read-only mounts (`sandbox-exec` / `bwrap`); findings merge through `VerifyFindings` | `leftshiftlabs/anastro` gates cards until `N` distinct non-author approvals arrive, failing closed on missing verdicts |
 | **3. Parallel Plan Recon (`v0.3`)** | Primary checkout or snapshot worktree at `BaseSHA` | Every scout turn runs under `ReviewerMask()` (`Allow: nil`); only `sluice` writes `plan.toml` | `kojah/gohawk` keeps helper/audit agents read-only while one coordinator assigns slices |
-| **4. `TestOnlyMask` → `ImplOnlyMask` Split (masks wired today)** | Sequential passes (or pipelined across packages) on `sluice/<id>` | `TestOnlyMask` (`internal/orchestrator/mask.go`) restricts writes to `**/*_test.go` and `**/testdata/**`; `ImplOnlyMask` puts `**/*_test.go` in `Deny` | Prevents an implementation retry from deleting or loosening a failing test to turn the floor green |
+| **4. `TestOnlyMask` → `ImplOnlyMask` Split (presets only)** | Sequential passes (or pipelined across packages) on `sluice/<id>` | `TestOnlyMask` (`internal/orchestrator/mask.go`) restricts writes to `**/*_test.go` and `**/testdata/**`; `ImplOnlyMask` puts `**/*_test.go` in `Deny` | Prevents an implementation retry from deleting or loosening a failing test to turn the floor green |
 
 ---
 
 ## 4. Staged Delivery Order (`v0.1` → `v0.2` → `v0.3`)
 
-Building the parallel wave runner (`v0.2`) before the LLM planner (`v0.3`) ensures the planner targets a validated intermediate representation (`plan.toml`) whose disjoint-glob rules, `flock` backpressure, and rebase mechanics are already tested offline under `go test -race` with `FakeCLI`.
+Build the wave runner before the planner. Test `plan.toml` validation, disjoint ownership, atomic capacity reservations and re-evaluation after rebase offline with `FakeCLI` before a model starts producing plans.
 
 ```mermaid
 flowchart LR
-    Done["Wired on main today\n(v0.1 Steps 0-7)\nEngine.Step, FileMask,\nSetpgid verify floor,\nos.OpenRoot citations,\nclaude/codex/agy adapters,\nsandbox-exec / bwrap around\nturns and verify, CLI verbs"]
-    S7["Finish v0.1\npersisted agent turn logs,\nlive bwrap canary on Linux"]
-    V2["v0.2 — Wave Runner & Rebase Bus\nplan.toml [[waves]] schema,\ndisjoint FileMask validator,\nflock RunStore admission,\nK-worker WaitGroup.Go pool,\nsibling rebase + 0-token verify,\ninline sluice run flags"]
+    Done["Today: writer, checkpoint, floor, independent review"]
+    S7["Finish v0.1: shared executor, baseline, recovery, reviewer evaluation and evidence in status"]
+    V2["v0.2: reserve review slots, dispatch disjoint waves, renew evidence after rebase"]
     V3["v0.3 — sluice plan\nRead-only Architect turn\n(ReviewerMask),\nrepo recon -> spec + plan.toml,\nhuman approval checkpoint\nbefore v0.2 dispatch"]
 
     Done --> S7 --> V2 --> V3

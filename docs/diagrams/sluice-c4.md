@@ -1,6 +1,6 @@
 # sluice: C4 Architecture Diagrams (Level 1 & Level 2)
 
-System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 tree (`cmd/sluice` and `internal/*`). Every box and arrow runs today on `main`. Per-attempt transcript files, the remaining `v0.1` item, have no box yet.
+Levels 1 and 2 show the current CLI and default execution path. Wiring is not live support evidence; see the [support matrix](../evaluation.md#evidence-of-support). The final diagram shows the planned change in execution ownership.
 
 ---
 
@@ -12,7 +12,7 @@ System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 t
 flowchart TB
     dev["Operator<br/>[Person]<br/>Authors sluice.toml &amp; task.toml;<br/>merges or drops sluice/{id} branches"]
 
-    sluice["sluice<br/>[Go 1.27.5 CLI]<br/>Dispatches tasks in isolated worktrees,<br/>enforces FileMask &amp; verify floor,<br/>verifies reviewer citations, persists run.json"]
+    sluice["sluice<br/>[Go CLI]<br/>Dispatches tasks in isolated worktrees,<br/>enforces FileMask &amp; verify floor,<br/>verifies reviewer citations, persists run.json"]
 
     git["Local Git Repository<br/>[External System]<br/>{git-common-dir}/sluice/worktrees/{id},<br/>runs/{id}/run.json, sluice/{id} branches"]
 
@@ -22,7 +22,7 @@ flowchart TB
 
     vendors["Live Vendor CLIs<br/>[claude / codex / agy]<br/>Pinned model versions;<br/>writer != reviewer vendor"]
 
-    sandbox["OS Kernel Sandbox<br/>[sandbox-exec / bwrap]<br/>Wraps every live turn &amp; verify command:<br/>read-only review, write-protected .git / protected_paths,<br/>scratch HOME, hidden credential stores"]
+    sandbox["OS Kernel Sandbox<br/>[sandbox-exec / bwrap]<br/>Role-specific process restrictions and scratch HOME<br/>Checkpoint scope checked separately by Git workspace"]
 
     dev -->|"sluice run | status | resume | land | drop | help"| sluice
     sluice -->|"git worktree add/remove, status -z,<br/>reset --hard, commit --no-verify"| git
@@ -88,7 +88,23 @@ flowchart TB
 
 ---
 
-## Package Ownership Ledger
+## Planned execution boundary (not wired)
+
+```mermaid
+flowchart TD
+    E[Pure engine] -->|Turn| A[Vendor adapter]
+    E -->|Ordered checks| V[Verifier]
+    A -->|Role and vendor requirements| X[Shared executor]
+    V -->|Command and deadline| X
+    X --> S[Backend policy and scratch]
+    X --> P[Process supervision and cleanup]
+    X --> O[Execution facts and failure origin]
+    O -->|Interpreted by the requesting adapter| E
+```
+
+The CLI wires the executor. The engine consumes domain results, not process handles or host paths for executables. See [execution and failure attribution](../evaluation.md#execution-and-failure-attribution-a1a3).
+
+## Package Ownership Ledger (current)
 
 | Package | Owns | Refuses | Status |
 |---|---|---|---|

@@ -6,7 +6,7 @@ Operational views matching `internal/orchestrator/engine.go`, `internal/workspac
 
 ## 1. Run State Machine, Halt Kinds & CLI Exit Codes
 
-`Engine.Step` advances a `Run` by one transition in memory; `Engine.RunUntilStop` flushes `<git-common-dir>/sluice/runs/<id>/run.json` atomically after every step. Expected agent, verify, mask, and verdict failures record `StatusHalted` with `LastStage` and `HaltKind` rather than returning an unhandled Go error, so every failure state is persisted and inspectable via `sluice status <id>`.
+`Engine.Step` advances a `Run` by one transition in memory; `Engine.RunUntilStop` flushes `<git-common-dir>/sluice/runs/<id>/run.json` atomically after every step. Expected agent, verify, mask, and verdict failures record `StatusHalted` with `LastStage` and `HaltKind` rather than returning an unhandled Go error, so a saved halt is inspectable via `sluice status <id>`. This is the current loop, not the [planned baseline and evaluation sequence](../evaluation.md#evaluation-sequence). A crash or save error can leave effects ahead of `run.json`; see the [recovery matrix](../evaluation.md#recovery-matrix-b2).
 
 ```mermaid
 stateDiagram-v2
@@ -44,7 +44,9 @@ stateDiagram-v2
     halted_infra --> writing : sluice resume (LastStage == writing; ResetTo HeadSHA)
     halted_infra --> verifying : sluice resume (LastStage == verifying)
     halted_infra --> reviewing : sluice resume (LastStage == reviewing)
-    halted_code --> writing : sluice resume (when LastStage == writing)
+    halted_code --> writing : resume at writing
+    halted_code --> verifying : resume at verifying
+    halted_code --> reviewing : resume at reviewing
 
     needs_human --> landed : sluice land {id}<br/>(removes worktree, keeps branch sluice/{id}, frees slot)
     needs_human --> dropped : sluice drop {id}<br/>(removes worktree + deletes branch sluice/{id}, frees slot)
@@ -124,33 +126,23 @@ sequenceDiagram
 
 ---
 
-## 3. Defense-in-Depth Boundary Around Agent Subprocesses
-
-Every agent turn passes through four concentric checks, all wired on `main`. Layers 1 and 2 also wrap each `verify` command, with the network cut to loopback.
+## 3. What each decision establishes
 
 ```mermaid
-flowchart LR
-    subgraph L1["1. Env Scrubbing (agent/env.go, sandbox/scratch.go)"]
-        e1["Strip foreign vendor API keys &amp; SSH_AUTH_SOCK<br/>Force GIT_CONFIG_NOSYSTEM=1 &amp; GIT_TERMINAL_PROMPT=0<br/>HOME, TMPDIR, GOCACHE -> per-turn scratch"]
-    end
-
-    subgraph L2["2. Kernel Sandbox (internal/sandbox)"]
-        e2["macOS sandbox-exec / Linux bwrap<br/>Writer: deny writes to .git, .github, sluice.toml<br/>Reviewer &amp; verify: deny all worktree writes<br/>All: hide ~/.ssh, ~/.aws, vendor logins, keychains;<br/>no Docker / ssh-agent sockets"]
-    end
-
-    subgraph L3["3. Git Porcelain Gate (Wired: workspace/git.go)"]
-        e3["git status --porcelain=v1 -z -uall<br/>Checks both paths on R/C renames against FileMask<br/>Any violation -> git reset --hard HEAD &amp; git clean -fdx<br/>Gitignored leftovers -> git clean -fdX<br/>Clean writer turn -> git commit --no-verify"]
-    end
-
-    subgraph L4["4. Fail-Closed Verdict &amp; Citations (Wired: verdict.go + citations.go)"]
-        e4["ParseReviewVerdict: strict JSON, no approve+blocking,<br/>no revise without blocking finding.<br/>VerifyFindings: os.OpenRoot worktree confinement;<br/>drops missing_file, line_oob, quote_mismatch.<br/>Revise with 0 kept blocking findings -> HaltInfra (Exit 2)."]
-    end
-
-    L1 --> L2 --> L3 --> L4
-
-    classDef wired fill:#ebfbee,stroke:#2f9e44,color:#1e1e1e;
-    class L1,L2,L3,L4 wired;
+flowchart TD
+    T[Task scope and repository rules] --> W[Steer writer]
+    P[Role-specific execution policy] --> W
+    W --> G[Check resulting Git changes against FileMask]
+    T --> G
+    G -->|Accepted checkpoint| F[Repository checks]
+    P --> F
+    F -->|Green| R[Independent review]
+    P --> R
+    R --> C[Check verdict and citation locations]
+    C -->|Approval with no kept blockers| H[Human decision]
 ```
+
+The backend constrains execution; the workspace decides which resulting changes can be committed. A verified citation locates a quote, not proof that the reviewer understood the change. The [target evidence record](../evaluation.md#durable-evidence-and-compatibility-a3-b1-c4) must also show which checks actually started, what failed and which SHA was reviewed.
 
 ---
 
