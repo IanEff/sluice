@@ -199,7 +199,7 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		Prompt:               prompt,
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
-		RequireKernelSandbox: r.Config.RequireKernelSandbox,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -277,14 +277,19 @@ func upsertAttempt(r *Run, rec AttemptRecord) {
 }
 
 func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
-	timeout := time.Duration(r.Config.TurnTimeoutSec) * time.Second
-	res, err := e.Verifier.RunFloor(ctx, r.WorktreeDir, r.Config.Verify, timeout)
+	res, err := e.Verifier.RunFloor(ctx, VerifySpec{
+		WorktreeDir:          r.WorktreeDir,
+		Commands:             r.Config.Verify,
+		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return halt(r, StatusVerifying, HaltInfra, err.Error())
 	}
+	recordNotChecked(r, res.NotChecked)
 
 	currentAttempt(r).Verify = &res
 	if res.Green {
@@ -326,7 +331,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		Prompt:               prompt,
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
-		RequireKernelSandbox: r.Config.RequireKernelSandbox,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()

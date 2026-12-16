@@ -43,6 +43,9 @@ type VerifyResult struct {
 	Green      bool            `json:"green"`
 	Commands   []CommandResult `json:"commands"`
 	OutputTail string          `json:"output_tail,omitempty"`
+	// NotChecked names verification layers that did not run, such as the
+	// kernel sandbox. The engine copies them into [Run.NotChecked].
+	NotChecked []string `json:"-"`
 }
 
 // DropReason names why a reviewer finding failed worktree citation verification.

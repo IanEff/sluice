@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
+	"github.com/ianeff/sluice/internal/sandbox"
 	"github.com/ianeff/sluice/internal/verify"
 )
 
@@ -37,13 +39,14 @@ func TestFloorRunFloor_Success(t *testing.T) {
 			{"sh", "-c", "printf 'err\n' >&2"},
 		}
 
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 5*time.Second)
+		got, err := verify.New().RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: true,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      true,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: 0},
 				{Argv: cmds[1], ExitCode: 0},
@@ -64,13 +67,14 @@ func TestFloorRunFloor_Success(t *testing.T) {
 			{"sh", "-c", "touch should-not-exist"},
 		}
 
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 5*time.Second)
+		got, err := verify.New().RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: false,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      false,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: 7},
 			},
@@ -94,7 +98,7 @@ func TestFloorRunFloor_Success(t *testing.T) {
 			{"sh", "-c", "printf 'XYZ'"},
 		}
 
-		got, err := floor.RunFloor(t.Context(), t.TempDir(), cmds, 5*time.Second)
+		got, err := floor.RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
@@ -114,7 +118,7 @@ func TestFloorRunFloor_Success(t *testing.T) {
 		}
 
 		start := time.Now()
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 100*time.Millisecond)
+		got, err := verify.New().RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 100 * time.Millisecond})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
@@ -125,7 +129,8 @@ func TestFloorRunFloor_Success(t *testing.T) {
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: false,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      false,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: -1, TimedOut: true},
 			},
@@ -191,7 +196,7 @@ func TestFloorRunFloor_Error(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := verify.New().RunFloor(tc.ctx, t.TempDir(), tc.cmds, tc.timeout)
+			_, err := verify.New().RunFloor(tc.ctx, orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: tc.cmds, Timeout: tc.timeout})
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("RunFloor() err = %v, want %v", err, tc.wantErr)
 			}
@@ -205,9 +210,126 @@ func TestFloorRunFloor_Error(t *testing.T) {
 		time.AfterFunc(80*time.Millisecond, cancelMidRun)
 
 		cmds := [][]string{{"sh", "-c", "sleep 30 & wait"}}
-		_, err := verify.New().RunFloor(ctx, t.TempDir(), cmds, 5*time.Second)
+		_, err := verify.New().RunFloor(ctx, orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("RunFloor() err = %v, want %v", err, context.Canceled)
 		}
 	})
+}
+
+// passthroughConfiner records the policy it is asked to enforce and runs the
+// command unwrapped, so tests can inspect confinement wiring offline.
+type passthroughConfiner struct {
+	mu       sync.Mutex
+	policies []sandbox.Policy
+}
+
+func (c *passthroughConfiner) Available() bool { return true }
+
+func (c *passthroughConfiner) Wrap(p sandbox.Policy, bin string, args []string) (string, []string, func() error, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.policies = append(c.policies, p)
+	return bin, args, func() error { return nil }, nil
+}
+
+func TestFloorRunFloor_Confinement(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-leak")
+	t.Setenv("GITHUB_TOKEN", "ghp-leak")
+
+	t.Run("RunFloor when sandbox is available confines every command read-only with loopback-only network and a scratch HOME", func(t *testing.T) {
+		conf := &passthroughConfiner{}
+		dir := t.TempDir()
+		cmds := [][]string{
+			{"sh", "-c", `printf 'home=%s ssh=%s ant=%s gh=%s\n' "$HOME" "${SSH_AUTH_SOCK:-}" "${ANTHROPIC_API_KEY:-}" "${GITHUB_TOKEN:-}"`},
+			{"true"},
+		}
+		got, err := verify.NewConfined(conf).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+		})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if !got.Green || len(got.NotChecked) != 0 {
+			t.Fatalf("RunFloor() Green = %v, NotChecked = %q; want green with nothing unchecked", got.Green, got.NotChecked)
+		}
+		if len(conf.policies) != 2 {
+			t.Fatalf("Wrap called %d times, want once per command (2)", len(conf.policies))
+		}
+		p := conf.policies[0]
+		if p.Network || len(p.WritablePaths) != 1 || len(p.HiddenPaths) == 0 {
+			t.Errorf("policy = %+v, want no network, only scratch writable, hidden credential paths", p)
+		}
+		scratchRoot := p.WritablePaths[0]
+		if want := "home=" + filepath.Join(scratchRoot, "home") + " ssh= ant= gh=\n"; got.OutputTail != want {
+			t.Errorf("OutputTail = %q, want %q", got.OutputTail, want)
+		}
+		if _, err := os.Stat(scratchRoot); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("scratch %q not removed after RunFloor: err=%v", scratchRoot, err)
+		}
+	})
+
+	t.Run("RunFloor when sandbox is unavailable and not required runs unconfined with a scrubbed environment", func(t *testing.T) {
+		cmds := [][]string{{"sh", "-c", `printf 'ssh=%s ant=%s\n' "${SSH_AUTH_SOCK:-}" "${ANTHROPIC_API_KEY:-}"`}}
+		got, err := verify.New().RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if got.OutputTail != "ssh= ant=\n" {
+			t.Errorf("OutputTail = %q, want credentials stripped", got.OutputTail)
+		}
+		if diff := cmp.Diff([]string{verify.UnconfinedNote}, got.NotChecked); diff != "" {
+			t.Errorf("NotChecked mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("RunFloor when sandbox is unavailable and required fails before running any command", func(t *testing.T) {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "ran")
+		_, err := verify.NewConfined(sandbox.New(sandbox.BackendNone, "")).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: dir, Commands: [][]string{{"touch", marker}}, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+		})
+		if !errors.Is(err, orchestrator.ErrInvalidConfig) || !errors.Is(err, sandbox.ErrUnavailable) {
+			t.Errorf("RunFloor() err = %v, want ErrInvalidConfig wrapping sandbox.ErrUnavailable", err)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("verify command ran despite missing sandbox: stat err=%v", statErr)
+		}
+	})
+}
+
+// TestFloorRunFloor_KernelSandbox runs verify commands under the real host
+// sandbox and skips when none can start in this process.
+func TestFloorRunFloor_KernelSandbox(t *testing.T) {
+	sb := sandbox.Detect()
+	if !sb.Available() {
+		t.Skip("host kernel sandbox unavailable in this process")
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "id_ed25519"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	cases := map[string][]string{
+		"RunFloor when confined blocks writer-produced code from modifying the worktree": {"sh", "-c", "echo x > tampered.txt"},
+		"RunFloor when confined blocks reading credentials under the operator HOME":      {"cat", filepath.Join(home, ".ssh", "id_ed25519")},
+	}
+	for name, argv := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := verify.NewConfined(sb).RunFloor(t.Context(), orchestrator.VerifySpec{
+				WorktreeDir: t.TempDir(), Commands: [][]string{argv}, Timeout: 10 * time.Second, RequireKernelSandbox: true,
+			})
+			if err != nil {
+				t.Fatalf("RunFloor() unexpected err: %v", err)
+			}
+			if got.Green {
+				t.Errorf("RunFloor() Green = true, want the kernel sandbox to fail the command; output: %q", got.OutputTail)
+			}
+		})
+	}
 }

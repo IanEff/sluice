@@ -175,6 +175,7 @@ func TestAdd(t *testing.T) {
 	writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 base_branch       = "main"
 verify            = [["go", "test", "./..."]]
+allow_unsandboxed = true
 steering_files    = ["AGENTS.md", "docs/missing-notes.md"]
 allow_same_vendor = true
 max_attempts      = 3

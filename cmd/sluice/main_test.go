@@ -140,6 +140,7 @@ fi
 	writeText(t, cfgPath, fmt.Sprintf(`
 base_branch       = "main"
 verify            = [["sh", "-c", "grep -q '^fixed$' answer.txt"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 max_attempts      = 2
 max_needs_human   = 1
@@ -252,6 +253,7 @@ printf 'pwned\n' > .github/ci.yml
 `)
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 [writer]
 vendor = "fake"
@@ -297,6 +299,7 @@ printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
 
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 [writer]
 vendor = "fake"

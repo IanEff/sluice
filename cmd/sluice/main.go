@@ -20,6 +20,7 @@ import (
 	"github.com/ianeff/sluice/internal/agent"
 	"github.com/ianeff/sluice/internal/config"
 	"github.com/ianeff/sluice/internal/orchestrator"
+	"github.com/ianeff/sluice/internal/sandbox"
 	"github.com/ianeff/sluice/internal/store"
 	"github.com/ianeff/sluice/internal/verify"
 	"github.com/ianeff/sluice/internal/workspace"
@@ -270,10 +271,11 @@ func openEnv(ctx context.Context, repoDir string) (*workspace.Git, *store.Store,
 }
 
 func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) *orchestrator.Engine {
+	sb := sandbox.Detect()
 	return &orchestrator.Engine{
 		Store:     st,
 		Workspace: ws,
-		Verifier:  verify.New(),
+		Verifier:  verify.NewConfined(sb),
 		Agents:    agent.NewRouterWithWrapper(workspace.DetectSandbox().WrapCommand),
 		OnStep: func(r orchestrator.Run) {
 			printStep(stdout, r)

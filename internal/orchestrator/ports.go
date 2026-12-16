@@ -14,13 +14,15 @@ const (
 )
 
 type TurnSpec struct {
-	Role                 TurnRole
-	Pin                  AgentPin
-	WorktreeDir          string
-	Attempt              int
-	Prompt               string
-	Mask                 FileMask
-	Timeout              time.Duration
+	Role        TurnRole
+	Pin         AgentPin
+	WorktreeDir string
+	Attempt     int
+	Prompt      string
+	Mask        FileMask
+	Timeout     time.Duration
+	// RequireKernelSandbox makes a live vendor turn fail before launch when
+	// the host has no OS kernel sandbox, instead of running unconfined.
 	RequireKernelSandbox bool
 }
 
@@ -47,8 +49,21 @@ type Workspace interface {
 	Remove(ctx context.Context, worktreeDir string, deleteBranch bool, branch string) error
 }
 
+// VerifySpec is one run of the deterministic verify floor.
+type VerifySpec struct {
+	WorktreeDir string
+	Commands    [][]string
+	// Timeout bounds all Commands together.
+	Timeout time.Duration
+	// RequireKernelSandbox makes the floor fail before running anything when
+	// the host has no OS kernel sandbox. The floor executes code the writer
+	// produced, so it is confined like an agent turn.
+	RequireKernelSandbox bool
+}
+
+// Verifier runs the deterministic verify floor over a worktree.
 type Verifier interface {
-	RunFloor(ctx context.Context, worktreeDir string, cmds [][]string, timeout time.Duration) (VerifyResult, error)
+	RunFloor(ctx context.Context, spec VerifySpec) (VerifyResult, error)
 }
 
 type VendorCLI interface {
