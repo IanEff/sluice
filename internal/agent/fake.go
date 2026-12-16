@@ -17,28 +17,22 @@ import (
 
 const killWaitDelay = 2 * time.Second
 
-// CommandWrapper wraps a resolved live-vendor command in an outer execution
-// boundary (such as an OS kernel filesystem sandbox) before launch.
-type CommandWrapper func(
-	spec orchestrator.TurnSpec,
-	bin string,
-	args []string,
-) (wrappedBin string, wrappedArgs, extraEnv, notChecked []string, cleanup func() error, err error)
-
 // Router dispatches agent turns to the adapter registered for [orchestrator.TurnSpec.Pin.Vendor].
 type Router struct {
 	adapters map[string]orchestrator.VendorCLI
 }
 
-// NewRouter returns a [Router] pre-configured with "fake", "claude", "codex", and "agy".
+// NewRouter returns a [Router] pre-configured with "fake", "claude", "codex",
+// and "agy", with live vendors unconfined (see [NewRouterWithSandbox]).
 func NewRouter() *Router {
-	return NewRouterWithWrapper(nil)
+	return NewRouterWithSandbox(nil)
 }
 
-// NewRouterWithWrapper returns a [Router] whose live vendor adapters ("claude",
-// "codex", and "agy") pass every command through wrap when non-nil.
-func NewRouterWithWrapper(wrap CommandWrapper) *Router {
-	live := &LiveCLI{Wrap: wrap}
+// NewRouterWithSandbox returns a [Router] whose live vendor adapters
+// ("claude", "codex", and "agy") run every turn confined by sb as described
+// on [LiveCLI]. The "fake" adapter is never confined.
+func NewRouterWithSandbox(sb Confiner) *Router {
+	live := &LiveCLI{Sandbox: sb}
 	return &Router{
 		adapters: map[string]orchestrator.VendorCLI{
 			"fake":   &FakeCLI{},
@@ -81,10 +75,13 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		"SLUICE_MODEL=" + spec.Pin.Model,
 	}
 
-	return execTurn(ctx, spec, bin, nil, extraEnv, spec.Prompt)
+	env := append(ScrubEnv(os.Environ(), spec.Pin.Vendor), extraEnv...)
+	return execTurn(ctx, spec, bin, nil, env, spec.Prompt)
 }
 
-func execTurn(ctx context.Context, spec orchestrator.TurnSpec, bin string, args, extraEnv []string,
+// execTurn runs bin with exactly env in spec.WorktreeDir inside its own
+// process group, killing the whole group on cancellation or spec.Timeout.
+func execTurn(ctx context.Context, spec orchestrator.TurnSpec, bin string, args, env []string,
 	stdin string,
 ) (orchestrator.TurnOutput, error) {
 	runCtx := ctx
@@ -98,7 +95,7 @@ func execTurn(ctx context.Context, spec orchestrator.TurnSpec, bin string, args,
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Dir = spec.WorktreeDir
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = append(ScrubEnv(os.Environ(), spec.Pin.Vendor), extraEnv...)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

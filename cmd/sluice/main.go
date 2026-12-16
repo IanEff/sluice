@@ -276,7 +276,7 @@ func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) *orchestrat
 		Store:     st,
 		Workspace: ws,
 		Verifier:  verify.NewConfined(sb),
-		Agents:    agent.NewRouterWithWrapper(workspace.DetectSandbox().WrapCommand),
+		Agents:    agent.NewRouterWithSandbox(sb),
 		OnStep: func(r orchestrator.Run) {
 			printStep(stdout, r)
 		},

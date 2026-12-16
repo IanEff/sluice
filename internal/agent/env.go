@@ -1,8 +1,12 @@
 package agent
 
-import "strings"
+import (
+	"strings"
 
-// ScrubEnv filters environ (in "KEY=VALUE" form) down to baseline OS and Go toolchain variables plus the named vendor's credentials, then appends non-interactive git overrides. Entries without a key are dropped, and any inherited git override is replaced by the appended one.
+	"github.com/ianeff/sluice/internal/sandbox"
+)
+
+// ScrubEnv filters environ (in "KEY=VALUE" form) down to the [sandbox.BaseEnv] allowlist plus the named vendor's credentials, then appends non-interactive git overrides. Entries without a key are dropped, and any inherited git override is replaced by the appended one.
 func ScrubEnv(environ []string, vendor string) []string {
 	v := strings.ToLower(strings.TrimSpace(vendor))
 
@@ -25,13 +29,7 @@ func ScrubEnv(environ []string, vendor string) []string {
 }
 
 func keepBaseEnv(key string) bool {
-	switch key {
-	case "PATH", "HOME", "TMPDIR", "USER", "TERM",
-		"LANG", "GOPATH", "GOMODCACHE", "GOCACHE":
-		return true
-	default:
-		return strings.HasPrefix(key, "LC_") || strings.HasPrefix(key, "XDG_")
-	}
+	return sandbox.KeepBaseEnvKey(key)
 }
 
 func keepVendorEnv(key, vendor string) bool {
