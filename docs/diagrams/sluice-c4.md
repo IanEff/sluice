@@ -75,7 +75,6 @@ flowchart TB
 
     ag -->|"Policy"| sbx
     ver -->|"Policy"| sbx
-    ws -.->|"Next"| ws_plan
     arch -.->|"Inspects AST &amp; go list imports"| bin
 
     store -->|"0600 atomic JSON"| disk
@@ -116,4 +115,4 @@ The CLI wires the executor. The engine consumes domain results, not process hand
 | `internal/workspace` | Linked worktrees (`sluice/<id>`), NUL-delimited `git status --porcelain=v1 -z -uall` mask checks, `--no-verify` checkpoint commits, `os.OpenRoot` citation checks | Trimming leading porcelain status spaces, running untrusted repo git hooks, symlink/parent traversal out of `worktreeDir` | Wired |
 | `internal/agent` | Routing `TurnSpec.Pin.Vendor` to `FakeCLI` or `LiveCLI`; per-vendor argv, env scrubbing, turn sandbox policy, and login staging | Unregistered vendor names, silent timeouts, bypass flags on an unconfined turn, keyring-only logins | Wired |
 | `internal/sandbox` | Rendering a vendor-neutral `Policy` as a Seatbelt profile or `bwrap` argv; scratch runtime directories | Any internal import, vendor names, running a command unconfined when the backend is missing | Wired |
-| `internal/architecture` | `go test` checks enforcing stdlib-only core, zero leaf cross-imports, and no library `os.Exit`/`panic` | Runtime overhead (test-only package) | Planned |
+| `internal/architecture` | `go test` checks enforcing stdlib-only core, zero leaf cross-imports, and no library `os.Exit`/`panic` | Runtime overhead (test-only package) | Wired |
