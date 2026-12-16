@@ -36,13 +36,15 @@ go test -race ./... && go vet ./...
 | Command | What it does | Refuses when |
 |---|---|---|
 | `sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]` | Provisions `<git-common-dir>/sluice/worktrees/<id>` on `sluice/<id>`, runs write → verify → review up to `max_attempts` (default `2`) | `needs_human` runs hit `max_needs_human` (default `2`), model is unpinned (`*-latest`), or writer and reviewer share a vendor without `allow_same_vendor = true`; halts when the host has no kernel sandbox and `allow_unsandboxed` is unset, or the pinned vendor has no login a sandboxed turn can use |
-| `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints per-attempt commits, verify status, kept/dropped citations, and `Not checked` items | `<id>` does not exist |
+| `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints the halt cause, per-attempt commits, how each writer turn, reviewer turn and verify command ran (or why it never started), kept/dropped citations, and `Not checked` items | `<id>` does not exist |
 | `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted` |
 | `sluice land <id> [-repo <dir>]` | Marks a `needs_human` run `landed`, deletes the scratch worktree, and leaves branch `sluice/<id>` intact to merge | Run is not in `needs_human` |
 | `sluice drop <id> [-repo <dir>]` | Marks a run `dropped`, freeing its backpressure slot and deleting both the scratch worktree and branch `sluice/<id>` | Run is already `landed` or `dropped` |
 | `sluice help [<command>]` | Prints top-level or per-command flags and exit codes | Unknown `<command>` |
 
-Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify/review exhausted `max_attempts`, empty writer diff, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, or reviewer/CLI infrastructure failure).
+Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that never started, or reviewer/CLI infrastructure failure).
+
+Only a check that ran and failed, or a writer or check that started and ran past `turn_timeout_sec`, spends a repair attempt. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
 
 ## Live vendor runs and the sandbox
 
@@ -76,18 +78,19 @@ What the sandbox does not stop:
 
 - Agent turns can read any host file outside the hidden list, sibling repositories included, and reach the network and any TCP service on localhost.
 - `bwrap` can only mount over paths that exist when the turn starts, so a protected path the writer creates (a new `.github/`) is caught by the post-turn `FileMask` check, not by the kernel. Linux also has no unix-socket filter: known Docker, containerd, podman, D-Bus and `/tmp/ssh-*` agent sockets are hidden, and abstract sockets stay reachable while the network is open.
-- The Linux path has only been checked against rendered `bwrap` arguments; no live vendor turn has run under it yet. The macOS path is covered by `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/`, which has a real `codex` turn try each escape above.
+- The Linux path has only been checked against rendered `bwrap` arguments; no live vendor turn has run under it, and the trampoline's status descriptor has not been tested through a real `bwrap`. The kernel-sandbox tests skip wherever `sandbox.Detect` finds no usable sandbox, and nobody has checked whether the Ubuntu CI runner has one; a skip is not a pass. The macOS path is covered by `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/`, which has a real `codex` turn try each escape above.
 
 ## Staged Roadmap (not wired yet)
 
-- **Close `v0.1` (single hardened worker cell):** persisted per-attempt writer and reviewer `stdout`/`stderr` under `<git-common-dir>/sluice/runs/<id>/`, and a live canary run under Linux `bwrap`.
+- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; reconcile interrupted work on resume and stop treating `resume` as permission to spend more; score reviewers against fixture repositories with known defects; keep per-attempt writer and reviewer `stdout`/`stderr` under `<git-common-dir>/sluice/runs/<id>/`; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
 - **`v0.2` (deterministic wave runner & sibling rebase bus):** `plan.toml` ordered `[[waves]]` of `Task`s, pre-flight disjoint-`FileMask` validation across parallel siblings, `flock`-guarded `RunStore` admission, a `WaitGroup.Go` worker pool, inline `sluice run` task flags, and automatic sibling rebase + 0-token `verify` re-runs on `land`.
 - **`v0.3` (`sluice plan` spec & decomposer):** read-only Architect turn (`ReviewerMask()`) that inspects the repository, drafts a short spec and `plan.toml` wave manifest, and pauses at a human approval checkpoint before `v0.2` dispatches workers.
 - **Additional concurrency axes:** multi-vendor concurrent review quorums over clean checkpoint commits and `TestOnlyMask` → `ImplOnlyMask` split test/code passes.
 
 ## Docs
 
-- [docs/overview.md](docs/overview.md) — five-stage loop overview
+- [docs/overview.md](docs/overview.md) — what a run tells the reviewer today and what it should establish next
+- [docs/evaluation.md](docs/evaluation.md) — execution and evidence contracts, support matrix, recovery and capacity rules
 - [docs/design.md](docs/design.md) — state machine, config schema, package boundaries, `v0.1`–`v0.3` roadmap, and rejected approaches
 - [docs/diagrams/sluice-roadmap-and-ux.md](docs/diagrams/sluice-roadmap-and-ux.md) — developer-perspective workflow, two-wave terminal sequence, and parallelization diagrams
 - [docs/diagrams/sluice-c4.md](docs/diagrams/sluice-c4.md) & [docs/diagrams/sluice-operations.md](docs/diagrams/sluice-operations.md) — C4 package boundaries, state machine, and turn sequences

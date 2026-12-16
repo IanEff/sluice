@@ -1,6 +1,6 @@
 # What makes a change ready for human review?
 
-**Accepted design, not a description of the current binary.** [Design §§3–7](design.md#3-run-lifecycle) describe the running loop. The work IDs below match the [implementation handoff](https://github.com/IanEff/sluice/pull/1#issuecomment-7778902838). A1–A3, B1 and accurate support claims come first. Finish the single-worker evaluation and recovery work before adding parallel dispatch.
+**Accepted design, partly built.** [Design §§3–7](design.md#3-run-lifecycle) describe the running loop. The work IDs below match the [implementation handoff](https://github.com/IanEff/sluice/pull/1#issuecomment-7778902838). A1–A3 and B1 describe the current binary; everything else here is still the plan. Finish the single-worker evaluation and recovery work before adding parallel dispatch.
 
 `needs_human` should tell the operator which change was evaluated, what passed, what the independent reviewer found and what remains uncertain. It is not a claim of correctness or permission to merge. A failure should tell the operator whether to change the code, fix the environment or make a decision about retrying.
 
@@ -66,8 +66,9 @@ This is the evidence reported for the current branch, not a promise of parity. A
 
 | Configuration | Evidence available | Still needed |
 |---|---|---|
-| macOS Seatbelt | Host kernel tests and a confined demo floor | Full live cross-vendor repair cycle |
-| Linux bubblewrap | Argument construction tests | Required-backend CI and live run |
+| macOS Seatbelt | Host kernel tests, a confined demo floor, and the executor trampoline under real `sandbox-exec` (`TestHostRun_KernelSandbox`) | Full live cross-vendor repair cycle |
+| Linux bubblewrap | Argument construction tests; executor tests through a scripted wrapper, not `bwrap` | Required-backend CI, the trampoline's status descriptor under real `bwrap`, and a live run |
+| Failure attribution | Executor, verify, engine and CLI tests: a wrapper exiting before the trampoline reports halts as infra, the same exit code from a check that ran is repaired | Live evidence on Linux |
 | Codex writer on macOS | Live canary with CLI 0.178.0 | End-to-end task evidence |
 | Claude and agy writers | Adapter tests | Live turns by vendor and OS |
 | Codex, Claude and agy reviewers | Adapter wiring, scripted verdict tests | Live diff and unchanged-caller inspection by vendor and OS |
