@@ -138,6 +138,37 @@ func TestGitLifecycle_Success(t *testing.T) {
 		}
 	})
 
+	t.Run("FinalizeTurn when agent leaves gitignored files deletes them so they cannot reach verify", func(t *testing.T) {
+		t.Parallel()
+
+		repoDir, ws, _ := initRepo(t)
+		writeFile(t, filepath.Join(repoDir, ".git", "info", "exclude"), "go.work\n*.local\n")
+		wtDir, _, _, err := ws.Provision(t.Context(), "ignored", "main")
+		if err != nil {
+			t.Fatalf("Provision() unexpected err: %v", err)
+		}
+
+		writeFile(t, filepath.Join(wtDir, "internal", "app.go"), "package app\n// allowed\n")
+		writeFile(t, filepath.Join(wtDir, "go.work"), "go 1.26\nuse ../../../../evil\n")
+		writeFile(t, filepath.Join(wtDir, "internal", "cache.local"), "x")
+
+		_, changed, violations, err := ws.FinalizeTurn(t.Context(), wtDir, mask, "sluice(ignored): attempt 1")
+		if err != nil {
+			t.Fatalf("FinalizeTurn() unexpected err: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Errorf("violations = %q, want none", violations)
+		}
+		if diff := cmp.Diff([]string{"internal/app.go"}, changed); diff != "" {
+			t.Errorf("changed mismatch (-want +got):\n%s", diff)
+		}
+		for _, rel := range []string{"go.work", "internal/cache.local"} {
+			if _, err := os.Stat(filepath.Join(wtDir, rel)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("gitignored %s survived FinalizeTurn: err = %v", rel, err)
+			}
+		}
+	})
+
 	t.Run("FinalizeTurn when agent touches protected or disallowed path wipes worktree back to HEAD", func(t *testing.T) {
 		t.Parallel()
 
