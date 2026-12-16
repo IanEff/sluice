@@ -328,8 +328,10 @@ func TestHostRun_KernelSandbox(t *testing.T) {
 			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 0},
 		},
 		"Run confined writing outside the policy is refused by the kernel and reported as the command's exit": {
-			argv: []string{"sh", "-c", "echo x > " + filepath.Join(outside, "escape")},
-			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 1},
+			// bash exits 1 on a refused redirect and dash exits 2; the
+			// fallback pins one status for both.
+			argv: []string{"sh", "-c", "echo x > " + filepath.Join(outside, "escape") + " || exit 9"},
+			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 9},
 		},
 		"Run confined with a missing executable reports StartFailed from inside the sandbox": {
 			argv: []string{"sluice-no-such-binary"},
