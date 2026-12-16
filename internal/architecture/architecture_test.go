@@ -53,6 +53,32 @@ func TestOrchestratorIsPureStdlib(t *testing.T) {
 	}
 }
 
+// TestSandboxIsStdlibFoundation pins internal/sandbox as a foundation that
+// leaf packages may share: it imports only the standard library, so it can
+// know nothing about run state, git, or agent vendors, and swapping its
+// backend (for example, to a container or microVM) touches no caller.
+func TestSandboxIsStdlibFoundation(t *testing.T) {
+	t.Parallel()
+
+	target := modulePath + "/internal/sandbox"
+	found := false
+	for _, pkg := range listModulePackages(t) {
+		if pkg.ImportPath != target {
+			continue
+		}
+		found = true
+		for _, imp := range pkg.Imports {
+			firstSeg, _, _ := strings.Cut(imp, "/")
+			if strings.Contains(firstSeg, ".") {
+				t.Errorf("%s imports non-stdlib package %q", target, imp)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("package %q not found in go list output", target)
+	}
+}
+
 func TestLeafPackagesDoNotCrossImport(t *testing.T) {
 	t.Parallel()
 
