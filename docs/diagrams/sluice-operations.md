@@ -126,20 +126,20 @@ sequenceDiagram
 
 ## 3. Defense-in-Depth Boundary Around Agent Subprocesses
 
-Every agent turn passes through four concentric checks. Layers 3 and 4 are active today in `internal/workspace` and `internal/orchestrator`; Layers 1 and 2 are the planned OS-process hardening seams.
+Every agent turn passes through four concentric checks, all wired on `main`. Layers 1 and 2 also wrap each `verify` command, with the network cut to loopback.
 
 ```mermaid
 flowchart LR
-    subgraph L1["1. Env Scrubbing (Planned: agent/env.go)"]
-        e1["Strip foreign vendor API keys &amp; SSH_AUTH_SOCK<br/>Force GIT_CONFIG_NOSYSTEM=1 &amp; GIT_TERMINAL_PROMPT=0"]
+    subgraph L1["1. Env Scrubbing (agent/env.go, sandbox/scratch.go)"]
+        e1["Strip foreign vendor API keys &amp; SSH_AUTH_SOCK<br/>Force GIT_CONFIG_NOSYSTEM=1 &amp; GIT_TERMINAL_PROMPT=0<br/>HOME, TMPDIR, GOCACHE -> per-turn scratch"]
     end
 
-    subgraph L2["2. Kernel Sandbox (Planned: workspace/sandbox.go)"]
-        e2["macOS sandbox-exec / Linux bwrap<br/>Writer: deny writes to .git, .github, sluice.toml<br/>Reviewer: deny all worktree writes (EROFS / EPERM)"]
+    subgraph L2["2. Kernel Sandbox (internal/sandbox)"]
+        e2["macOS sandbox-exec / Linux bwrap<br/>Writer: deny writes to .git, .github, sluice.toml<br/>Reviewer &amp; verify: deny all worktree writes<br/>All: hide ~/.ssh, ~/.aws, vendor logins, keychains;<br/>no Docker / ssh-agent sockets"]
     end
 
     subgraph L3["3. Git Porcelain Gate (Wired: workspace/git.go)"]
-        e3["git status --porcelain=v1 -z -uall<br/>Checks both paths on R/C renames against FileMask<br/>Any violation -> git reset --hard HEAD &amp; git clean -fd<br/>Clean writer turn -> git commit --no-verify"]
+        e3["git status --porcelain=v1 -z -uall<br/>Checks both paths on R/C renames against FileMask<br/>Any violation -> git reset --hard HEAD &amp; git clean -fdx<br/>Gitignored leftovers -> git clean -fdX<br/>Clean writer turn -> git commit --no-verify"]
     end
 
     subgraph L4["4. Fail-Closed Verdict &amp; Citations (Wired: verdict.go + citations.go)"]
@@ -148,10 +148,8 @@ flowchart LR
 
     L1 --> L2 --> L3 --> L4
 
-    classDef planned stroke-dasharray: 5 5,fill:#fff9db,stroke:#e67700,color:#1e1e1e;
     classDef wired fill:#ebfbee,stroke:#2f9e44,color:#1e1e1e;
-    class L1,L2 planned;
-    class L3,L4 wired;
+    class L1,L2,L3,L4 wired;
 ```
 
 ---

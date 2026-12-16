@@ -1,6 +1,6 @@
 # sluice: C4 Architecture Diagrams (Level 1 & Level 2)
 
-System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 tree (`cmd/sluice` and `internal/*`). Solid boxes and arrows run today on `main`; dashed boxes mark the remaining unwired adapters (`claude`/`codex`/`agy` runners, environment scrubbing, OS kernel sandboxes, and AST conformance tests).
+System-context and package-boundary diagrams drawn from the compiled Go 1.27.5 tree (`cmd/sluice` and `internal/*`). Every box and arrow runs today on `main`. Per-attempt transcript files, the remaining `v0.1` item, have no box yet.
 
 ---
 
@@ -20,19 +20,17 @@ flowchart TB
 
     fake["Scripted Fake Agent<br/>[External Binary: vendor = fake]<br/>Deterministic offline writer &amp; reviewer<br/>driven via stdin + SLUICE_* env vars"]
 
-    vendors["Live Vendor CLIs<br/>[Planned: claude / codex / agy]<br/>Pinned model versions;<br/>writer != reviewer vendor"]
+    vendors["Live Vendor CLIs<br/>[claude / codex / agy]<br/>Pinned model versions;<br/>writer != reviewer vendor"]
 
-    sandbox["OS Kernel Sandbox<br/>[Planned: sandbox-exec / bwrap]<br/>Enforces read-only review &amp;<br/>write-protected .git / .github / sluice.toml"]
+    sandbox["OS Kernel Sandbox<br/>[sandbox-exec / bwrap]<br/>Wraps every live turn &amp; verify command:<br/>read-only review, write-protected .git / protected_paths,<br/>scratch HOME, hidden credential stores"]
 
     dev -->|"sluice run | status | resume | land | drop | help"| sluice
     sluice -->|"git worktree add/remove, status -z,<br/>reset --hard, commit --no-verify"| git
     sluice -->|"exec argv (Setpgid, -pid SIGKILL, 16 KB tail)"| verify
     sluice -->|"stdin prompt + SLUICE_ROLE / ATTEMPT / MODEL"| fake
-    sluice -.->|"Planned: scrubbed env + pinned argv"| vendors
-    sluice -.->|"Planned: wraps agent subprocesses"| sandbox
+    sluice -->|"scrubbed env + pinned argv, inside sandbox"| vendors
+    sluice -->|"wraps agent turns &amp; verify commands"| sandbox
 
-    classDef planned stroke-dasharray: 5 5,fill:#fff9db,stroke:#e67700,color:#1e1e1e;
-    class vendors,sandbox planned;
 ```
 
 ---
@@ -54,16 +52,14 @@ flowchart TB
 
         ws["internal/workspace<br/>[Workspace Adapter]<br/>Git.Provision, OpenDirFS, ResetTo,<br/>FinalizeTurn (-z porcelain + mask wipe/commit),<br/>VerifyFindings (os.OpenRoot), Remove."]
 
-        ver["internal/verify<br/>[Verifier Adapter]<br/>Floor.RunFloor.<br/>Setpgid process groups, 2s WaitDelay,<br/>16384-byte sliding tailBuffer."]
+        ver["internal/verify<br/>[Verifier Adapter]<br/>Floor.RunFloor.<br/>Setpgid process groups, 2s WaitDelay,<br/>16384-byte sliding tailBuffer,<br/>confined with loopback-only network."]
 
-        ag["internal/agent<br/>[VendorCLI Adapter]<br/>Router + FakeCLI (Setpgid, stdin prompt)."]
+        ag["internal/agent<br/>[VendorCLI Adapter]<br/>Router, FakeCLI, LiveCLI (claude, codex, agy).<br/>ScrubEnv, TurnPolicy, vendor login staging."]
 
-        ag_plan["internal/agent (planned)<br/>env.go: strip foreign API keys &amp; SSH_AUTH_SOCK.<br/>vendors.go: claude, codex, agy argv runners."]
-
-        ws_plan["internal/workspace (planned)<br/>sandbox.go: macOS sandbox-exec &amp; Linux bwrap<br/>profiles derived from TurnSpec.Mask."]
+        sbx["internal/sandbox<br/>[Stdlib Foundation]<br/>Policy -> Seatbelt profile or bwrap argv.<br/>Scratch HOME / TMPDIR / GOCACHE.<br/>No vendor or git knowledge."]
     end
 
-    arch["internal/architecture (planned)<br/>[go test Conformance Suite]<br/>Asserts orchestrator is pure stdlib,<br/>leaves do not cross-import, no library os.Exit/panic."]
+    arch["internal/architecture<br/>[go test Conformance Suite]<br/>Asserts orchestrator is pure stdlib,<br/>leaves do not cross-import, no library os.Exit/panic."]
 
     disk["{git-common-dir}/sluice/<br/>runs/{id}/run.json &amp; worktrees/{id}"]
     sub["Child Process Groups<br/>git, verify commands, vendor CLIs"]
@@ -77,7 +73,8 @@ flowchart TB
     orch -.->|"Verifier"| ver
     orch -.->|"VendorCLI"| ag
 
-    ag -.->|"Next"| ag_plan
+    ag -->|"Policy"| sbx
+    ver -->|"Policy"| sbx
     ws -.->|"Next"| ws_plan
     arch -.->|"Inspects AST &amp; go list imports"| bin
 
@@ -87,8 +84,6 @@ flowchart TB
     ver -->|"exec verify argv"| sub
     ag -->|"exec agent CLI"| sub
 
-    classDef planned stroke-dasharray: 5 5,fill:#fff9db,stroke:#e67700,color:#1e1e1e;
-    class ag_plan,ws_plan,arch planned;
 ```
 
 ---
@@ -102,6 +97,7 @@ flowchart TB
 | `internal/orchestrator` | `Config`/`Task` validation, `FileMask` glob matching (`**`), steering prompt assembly, fail-closed `ParseReviewVerdict`, 8-status `Run` & `Engine.Step` | Third-party imports, `os/exec`, filesystem writes, unpinned models (`*-latest`, `opus`, `pro`, `""`), same-vendor review (unless `allow_same_vendor = true`) | Wired |
 | `internal/store` | Persisting `<git-common-dir>/sluice/runs/<id>/run.json` (`SchemaVersion: 1`) sorted by `CreatedAt` | In-place overwrites (always `CreateTemp` + `Close` + `Rename`), unknown JSON fields, path-separator IDs | Wired |
 | `internal/verify` | Sequential execution of `Config.Verify` commands in `WorktreeDir` under a shared deadline and `16384`-byte `tailBuffer` | Shell interpolation (`sh -c`), orphan background test processes (`syscall.Kill(-pid, SIGKILL)`), spending model tokens | Wired |
-| `internal/workspace` | Linked worktrees (`sluice/<id>`), NUL-delimited `git status --porcelain=v1 -z -uall` mask checks, `--no-verify` checkpoint commits, `os.OpenRoot` citation checks | Trimming leading porcelain status spaces, running untrusted repo git hooks, symlink/parent traversal out of `worktreeDir` | Wired (`sandbox.go` planned) |
-| `internal/agent` | Routing `TurnSpec.Pin.Vendor` to concrete CLI runners; `FakeCLI` offline harness | Unregistered vendor names, silent timeouts | `fake` wired (`env.go` & `vendors.go` planned) |
+| `internal/workspace` | Linked worktrees (`sluice/<id>`), NUL-delimited `git status --porcelain=v1 -z -uall` mask checks, `--no-verify` checkpoint commits, `os.OpenRoot` citation checks | Trimming leading porcelain status spaces, running untrusted repo git hooks, symlink/parent traversal out of `worktreeDir` | Wired |
+| `internal/agent` | Routing `TurnSpec.Pin.Vendor` to `FakeCLI` or `LiveCLI`; per-vendor argv, env scrubbing, turn sandbox policy, and login staging | Unregistered vendor names, silent timeouts, bypass flags on an unconfined turn, keyring-only logins | Wired |
+| `internal/sandbox` | Rendering a vendor-neutral `Policy` as a Seatbelt profile or `bwrap` argv; scratch runtime directories | Any internal import, vendor names, running a command unconfined when the backend is missing | Wired |
 | `internal/architecture` | `go test` checks enforcing stdlib-only core, zero leaf cross-imports, and no library `os.Exit`/`panic` | Runtime overhead (test-only package) | Planned |

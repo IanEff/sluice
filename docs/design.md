@@ -95,13 +95,17 @@ sluice/
     ├── config/              # TOML decoding (BurntSushi/toml) into orchestrator.Config & orchestrator.Task
     ├── store/               # Atomic filesystem JSON RunStore (<git-common-dir>/sluice/runs/<id>/run.json)
     ├── workspace/           # git worktree lifecycle, FileMask enforcement/revert, checkpoint commits,
-    │                        # full-worktree citation resolution, and OS sandbox wrapping (bwrap/sandbox-exec)
-    ├── verify/              # Deterministic command floor (Setpgid process-group timeout kill + 16 KB tail)
-    ├── agent/               # VendorCLI adapters (claude, codex, agy, fake) + cross-vendor env scrubbing
+    │                        # and full-worktree citation resolution
+    ├── sandbox/             # STDLIB FOUNDATION: kernel sandbox (sandbox-exec/bwrap) from a vendor-neutral
+    │                        # Policy, plus per-run scratch HOME/TMPDIR/GOCACHE; knows no vendors, no git
+    ├── verify/              # Deterministic command floor (Setpgid process-group timeout kill + 16 KB tail),
+    │                        # each command confined read-only with loopback-only network
+    ├── agent/               # VendorCLI adapters (claude, codex, agy, fake), cross-vendor env scrubbing,
+    │                        # per-turn sandbox policy and vendor login staging
     └── architecture/        # Go conformance tests enforcing import boundaries and termination rules
 ```
 
-**Dependency invariant:** `internal/orchestrator` imports only the Go standard library and defines all consumer interfaces. Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `internal/orchestrator` and never import one another (except `cmd/sluice`, which wires them together).
+**Dependency invariant:** `internal/orchestrator` imports only the Go standard library and defines all consumer interfaces. Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `internal/orchestrator` and never import one another (except `cmd/sluice`, which wires them together). `internal/sandbox` sits below the leaves: `agent` and `verify` both import it, and it imports only the standard library, so replacing Seatbelt and `bwrap` with a container or microVM backend changes no caller.
 
 ---
 
@@ -113,7 +117,7 @@ sluice/
    - `BuildPrompt` assembles deterministic steering instructions from `AGENTS.md`, negative-memory files (such as `docs/rejected.md`), path rules, the task goal, and structured failure context from the previous attempt. Missing optional steering files are recorded in `Run.NotChecked`.
 2. **`FileMask` (`internal/orchestrator`):**
    - Evaluates repo-relative paths against `Allow` and `Deny` `/**`-aware globs (`Deny` always wins; an empty `Allow` slice means **strictly read-only**).
-   - Enforced at two layers: pre-turn via OS sandbox profiles where configured, and post-turn via `git status` check + hard reset on violation.
+   - Enforced at two layers: during the turn by the OS kernel sandbox (`.git` and each concrete `Deny` path are read-only; glob `Deny` patterns are not), and after the turn by a `git status` check plus hard reset on violation. Gitignored files are invisible to that check, so `FinalizeTurn` deletes them after every turn.
 3. **`Run` & `RunStore` (`internal/orchestrator`, `internal/store`):**
    - Single canonical JSON document recording provenance (config, task, branch, `BaseSHA`, `HeadSHA`), current `Status`, `Attempt` counter, per-attempt `VerifyResult` and `ReviewResult` records, dropped citations, and `NotChecked` items.
 4. **`VendorCLI` & `TurnSpec` (`internal/orchestrator`, `internal/agent`):**
@@ -125,6 +129,7 @@ sluice/
    - Enforces `FileMask`, creates `--no-verify` checkpoint commits, and validates every reviewer `Finding{Path, Line, Quote}` against all files in the worktree (changed files and unchanged callers alike) inside a traversal-safe `os.Root`.
 6. **`Verifier` (`internal/verify`):**
    - Runs each command in `Config.Verify` sequentially without a shell, killing the entire Unix process group (`Setpgid: true`) on timeout and capturing the last 16 KB of combined output.
+   - Confines each command in the kernel sandbox with a read-only worktree, loopback-only network, a fresh `GOCACHE`, and an environment cut to `sandbox.BaseEnv` — the floor executes code the writer produced, and a cache the writer could write would let it plant a cached `PASS`.
 
 ---
 
@@ -134,8 +139,8 @@ Today `sluice` runs one hand-authored `task.toml` in one foreground process agai
 
 ### Stage 1 (`v0.1`) — Finish One Hardened Worker Cell
 Before running anything in parallel, one live worker cell has to hold its own boundaries end-to-end:
-- **Wired on `main` today:** `Engine.Step` state machine, atomic `run.json` store, `Setpgid` process-group `verify` floor, git worktree `-z` porcelain `FileMask` check, `os.OpenRoot` reviewer citation verification, `FakeCLI`, and CLI verbs (`run`, `status`, `resume`, `land`, `drop`, `help`).
-- **Remaining to close `v0.1`:** live `claude`, `codex`, and `agy` CLI adapters (`internal/agent`), cross-vendor credential and `SSH_AUTH_SOCK` environment scrubbing, OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) enforcing `ReviewerMask` and `protected_paths` during execution, `internal/architecture` conformance tests, and persisted per-attempt agent stdout/stderr logs under `<git-common-dir>/sluice/runs/<id>/`.
+- **Wired on `main` today:** `Engine.Step` state machine, atomic `run.json` store, `Setpgid` process-group `verify` floor, git worktree `-z` porcelain `FileMask` check, `os.OpenRoot` reviewer citation verification, `FakeCLI`, live `claude`, `codex`, and `agy` adapters, cross-vendor environment scrubbing, the `internal/sandbox` kernel boundary around every live turn and `verify` command (fail-closed unless `allow_unsandboxed = true`), `internal/architecture` conformance tests, and CLI verbs (`run`, `status`, `resume`, `land`, `drop`, `help`).
+- **Remaining to close `v0.1`:** persisted per-attempt agent stdout/stderr logs under `<git-common-dir>/sluice/runs/<id>/`, and a live canary run under Linux `bwrap` (the macOS path has one, `TestLiveSandboxCanary`).
 
 ### Stage 2 (`v0.2`) — Wave Manifest, Parallel Worker Pool & Sibling Rebase Bus
 Replaces manual one-TOML-per-terminal execution with deterministic wave dispatch over a `plan.toml` manifest (`[[waves]]` of `Task`s), testable offline under `go test -race` using `FakeCLI`:
