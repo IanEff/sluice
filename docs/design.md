@@ -98,7 +98,7 @@ sluice help   [<command>]
 | `1` | Code or policy veto | `verify` or review still failing at `max_attempts`, empty writer diff, or `FileMask` violation |
 | `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, reviewer crash, timeout, or malformed JSON |
 
-Keeping `1` and `2` apart is deliberate: a veto is a code or policy judgment; a refusal means the harness could not judge. Today a nonzero wrapper exit can look like a failing repository check even when the check never started. [Execution outcomes](evaluation.md#execution-and-failure-attribution-a1a3) must distinguish them before spending a repair attempt.
+Keeping `1` and `2` apart is deliberate: a veto is a code or policy judgment; a refusal means the harness could not judge. A check that never started is a refusal: every command goes through the trampoline in `internal/executor` (§7), so a sandbox wrapper's own exit status is never read as the check's. The run record does not yet say which of the two happened; see [execution outcomes](evaluation.md#execution-and-failure-attribution-a1a3).
 
 ## 5. Packages and dependency direction
 
@@ -116,6 +116,7 @@ sluice/
     │                      every command sandboxed
     ├── agent/             VendorCLI adapters (claude, codex, agy, fake), env scrubbing,
     │                      per-turn sandbox policy, login staging
+    ├── executor/          runs one command: mode, trampoline, process group, deadline, Outcome
     ├── sandbox/           stdlib-only kernel sandbox (Seatbelt / bwrap) from a vendor-neutral
     │                      Policy, plus per-run scratch HOME/TMPDIR/GOCACHE
     └── architecture/      conformance tests for the rules in this section
@@ -123,15 +124,16 @@ sluice/
 
 | Package | Owns | Refuses |
 |---|---|---|
-| `cmd/sluice` | Flag parsing, wiring one `sandbox.Detect()` into `verify` and `agent`, mapping `HaltKind` to exit codes | Domain decisions, git calls, subprocess logic |
+| `cmd/sluice` | Flag parsing, wiring one `executor.Host` over `sandbox.Detect()` into `verify` and `agent`, dispatching the trampoline argument, mapping `HaltKind` to exit codes | Domain decisions, git calls, subprocess logic |
 | `internal/orchestrator` | Domain types, state machine, and the narrow interfaces it consumes (`RunStore`, `Workspace`, `Verifier`, `VendorCLI`) | Any third-party import, `os/exec`, disk or network I/O |
 | `internal/store` | `Save`, `Load`, `List` of `run.json` | Partial writes |
 | `internal/workspace` | Worktrees, mask enforcement, checkpoints, citations | Letting an agent's change outside its mask survive a turn |
 | `internal/verify` | Running `Config.Verify` | Shell pipes that hide exit codes; leaving grandchild processes behind on timeout; calling a model |
 | `internal/agent` | Building each vendor's argv, scrubbing env, staging logins, deriving the turn's sandbox policy | Passing one vendor's credentials to another; treating a missing verdict as approval |
+| `internal/executor` | Choosing confined or unconfined mode, starting every command through the trampoline, the process group, deadline and cancellation, and reporting an `Outcome` that says whether the command started | Vendor arguments, logins, check order, or interpreting a command's exit status; running a confined request unconfined |
 | `internal/sandbox` | Rendering a `Policy` as a Seatbelt profile or `bwrap` argv | Knowing any vendor name, git, or run state; ever falling back to running unconfined |
 
-Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `internal/orchestrator` and never each other; `cmd/sluice` is the only place they meet. `internal/sandbox` sits below the leaves: `agent` and `verify` import it, and it imports only the standard library. `internal/architecture` checks all of this with three tests: `TestOrchestratorIsPureStdlib`, `TestLeafPackagesDoNotCrossImport` (which also holds `sandbox` to the stdlib), and `TestNoLibraryExitOrPanic` (no `os.Exit`, `panic`, or `log.Fatal*` outside `cmd/`).
+Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `internal/orchestrator` and never each other; `cmd/sluice` is the only place they meet. `internal/executor` and `internal/sandbox` sit below the leaves: `agent` and `verify` import both, `executor` imports only `sandbox`, and `sandbox` imports only the standard library. `internal/architecture` checks all of this with four tests: `TestOrchestratorIsPureStdlib`, `TestFoundationPackagesStayBelowLeaves`, `TestLeafPackagesDoNotCrossImport`, and `TestNoLibraryExitOrPanic` (no `os.Exit`, `panic`, or `log.Fatal*` outside `cmd/`).
 
 ## 6. The six abstractions
 
@@ -140,7 +142,7 @@ Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `intern
 3. **`Run` and `RunStore`.** One JSON document per run with provenance (`Config`, `Task`, branch, `BaseSHA`, `HeadSHA`), status, `HaltKind`, `LastStage`, the attempt counter, one `AttemptRecord` per write-verify-review cycle (checkpoint commit, changed files, mask violations, verify result, review result with kept and dropped findings), and `NotChecked`. `store.Load` reads `schema_version` first and refuses any version it does not know with `ErrUnsupportedSchema`, naming the file. Schema-1 records written before `allow_unsandboxed` may carry `require_kernel_sandbox`; whether it is `true`, `false` or omitted, the loaded run requires the kernel sandbox, because the old default of running unconfined is not carried forward silently. `true` alongside `allow_unsandboxed` is rejected as contradictory, unknown fields stay rejected, and the next save drops the legacy field. `List` fails if any record is unreadable, since admission counts every run.
 4. **`VendorCLI` and `TurnSpec`.** One method, `Invoke(ctx, TurnSpec) (TurnOutput, error)`, for every vendor and both roles. A `TurnSpec` pairs the prompt with the turn's `FileMask`, which is what makes every later concurrency idea in Part II possible without changing the engine.
 5. **`Workspace`.** Worktrees at `<git-common-dir>/sluice/worktrees/<id>`. `FinalizeTurn` reads `git status --porcelain=v1 -z -uall`, reverts on violation, commits on success, and deletes gitignored leftovers in every case (see §7). `VerifyFindings` checks each reviewer finding's `path`, `line`, and `quote` against any file in the worktree, unchanged callers included, through `os.OpenRoot` so a path cannot escape; findings that fail are kept on the record with a `DropReason` (`missing_file`, `line_oob`, `quote_mismatch`) and never vote.
-6. **`Verifier`.** Runs each command with `Setpgid`, kills the whole process group on timeout, and keeps the last 16 KB of combined output for the next writer prompt.
+6. **`Verifier`.** Runs each command through the executor under one deadline shared by all of them and keeps the last 16 KB of combined output for the next writer prompt. A nonzero exit, or a deadline reached after the command started, is a red check. A command that never started returns `verify.ErrCheckNotRun` and halts the run as `infra`.
 
 ### Review is repo-aware
 
@@ -180,7 +182,7 @@ The first cut lived in `internal/workspace`. It built vendor argv first, blind t
 | Footprint | One binary | One binary, three trust models | One binary | Container runtime plus a maintained toolchain image on every machine |
 | Intended coverage of invariant 7 | Fails | Partial | All live roles and checks | All live roles and checks |
 
-The outer sandbox won because it lets one binary apply a common execution policy across adapters. This table compares designs, not tested configurations; see the [support matrix](evaluation.md#evidence-of-support). Today `Wrap` transforms host arguments. It does not abstract executable resolution, process supervision or guest filesystems (§13).
+The outer sandbox won because it lets one binary apply a common execution policy across adapters. This table compares designs, not tested configurations; see the [support matrix](evaluation.md#evidence-of-support). `Wrap` only rewrites host arguments, so it is now private to `internal/executor`, which owns executable resolution and process supervision. Guest filesystems remain unaddressed (§13).
 
 ### What was built
 
@@ -191,6 +193,7 @@ The outer sandbox won because it lets one binary apply a common execution policy
 - **Changes the postmortem did not plan for.** Read protection is a blacklist on both backends (`sandbox.DefaultHiddenPaths`), so `bwrap` needs no knowledge of where git or the toolchain live. Denying the whole macOS Security server broke `codex`'s root-CA loading, so the rule is narrower: the user keychain files are hidden and `com.apple.securityd.xpc` is denied. Hiding `~/.orbstack` did not stop a Docker API connect and the launchd ssh-agent socket stayed usable, so Seatbelt now denies unix-socket connects except system DNS and sockets inside writable paths. On Linux, known Docker, containerd, podman, D-Bus, and `/tmp/ssh-*` paths are hidden instead.
 - **`FinalizeTurn` deletes gitignored leftovers after every turn** (`git clean -fdX`) and `ResetTo` uses `git clean -fdx`. An ignored `go.work` or `.envrc` left by a writer would otherwise change what the floor runs.
 - `require_kernel_sandbox` became `allow_unsandboxed`, so the zero value fails closed.
+- **Every command starts through a trampoline.** `internal/executor` wraps `sluice` itself, not the target. Inside the sandbox the trampoline changes into the worktree, looks the command up on the PATH the command will see, writes one byte on descriptor 3, and `execve`s it; descriptor 3 is close-on-exec, so the parent learns the handover happened. No byte means the wrapper failed before the trampoline ran. A broken Seatbelt profile makes `sandbox-exec` exit 65, a code `go test` could return too. Go's `os/exec` reports exec failures through the same kind of pipe.
 
 ### Logins under the sandbox
 
@@ -223,7 +226,7 @@ Version one was built pure core first, fakes before live vendors: domain types a
 
 The [evaluation contract](evaluation.md) is the acceptance plan. These changes are **not wired yet**:
 
-1. **Attribute outcomes.** Share an executor between live turns and verification. Preserve failure causes and execution disclosures. Migrate old run records before extending the evidence schema.
+1. **Attribute outcomes.** The shared executor is wired (§5, §7). The run record still drops failure causes and execution facts on error.
 2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
 3. **Recover deliberately.** Reconcile effects with durable state, reject empty repairs relative to the starting checkpoint, and distinguish resume from authorization to spend more.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.

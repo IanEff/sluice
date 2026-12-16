@@ -52,9 +52,11 @@ flowchart TB
 
         ws["internal/workspace<br/>[Workspace Adapter]<br/>Git.Provision, OpenDirFS, ResetTo,<br/>FinalizeTurn (-z porcelain + mask wipe/commit),<br/>VerifyFindings (os.OpenRoot), Remove."]
 
-        ver["internal/verify<br/>[Verifier Adapter]<br/>Floor.RunFloor.<br/>Setpgid process groups, 2s WaitDelay,<br/>16384-byte sliding tailBuffer,<br/>confined with loopback-only network."]
+        ver["internal/verify<br/>[Verifier Adapter]<br/>Floor.RunFloor.<br/>Command order, shared deadline,<br/>16384-byte sliding tailBuffer,<br/>read-only policy with loopback-only network."]
 
         ag["internal/agent<br/>[VendorCLI Adapter]<br/>Router, FakeCLI, LiveCLI (claude, codex, agy).<br/>ScrubEnv, TurnPolicy, vendor login staging."]
+
+        exe["internal/executor<br/>[Foundation]<br/>Host.Mode, Host.Run, RunTrampoline.<br/>Setpgid process groups, 2s WaitDelay,<br/>Outcome: setup / start / exited / deadline / canceled."]
 
         sbx["internal/sandbox<br/>[Stdlib Foundation]<br/>Policy -> Seatbelt profile or bwrap argv.<br/>Scratch HOME / TMPDIR / GOCACHE.<br/>No vendor or git knowledge."]
     end
@@ -73,21 +75,21 @@ flowchart TB
     orch -.->|"Verifier"| ver
     orch -.->|"VendorCLI"| ag
 
-    ag -->|"Policy"| sbx
-    ver -->|"Policy"| sbx
+    ag -->|"Request + Policy"| exe
+    ver -->|"Request + Policy"| exe
+    exe -->|"Wrap"| sbx
     arch -.->|"Inspects AST &amp; go list imports"| bin
 
     store -->|"0600 atomic JSON"| disk
     ws -->|"git -C + os.OpenRoot"| disk
     ws -->|"exec git"| sub
-    ver -->|"exec verify argv"| sub
-    ag -->|"exec agent CLI"| sub
+    exe -->|"exec trampoline -> verify argv or agent CLI"| sub
 
 ```
 
 ---
 
-## Planned execution boundary (not wired)
+## Execution boundary
 
 ```mermaid
 flowchart TD
@@ -101,7 +103,7 @@ flowchart TD
     O -->|Interpreted by the requesting adapter| E
 ```
 
-The CLI wires the executor. The engine consumes domain results, not process handles or host paths for executables. See [execution and failure attribution](../evaluation.md#execution-and-failure-attribution-a1a3).
+The CLI wires one `executor.Host` into both adapters. The engine consumes domain results, not process handles or host paths for executables. The run record does not yet carry the execution facts. See [execution and failure attribution](../evaluation.md#execution-and-failure-attribution-a1a3).
 
 ## Package Ownership Ledger (current)
 
@@ -111,8 +113,9 @@ The CLI wires the executor. The engine consumes domain results, not process hand
 | `internal/config` | `sluice.toml` lookup (`-config` → `<repo>/sluice.toml` → `<git-common-dir>/sluice/sluice.toml`) and strict TOML decoding | Unknown TOML keys (`meta.Undecoded()`), leaking `BurntSushi/toml` outside `internal/config` | Wired |
 | `internal/orchestrator` | `Config`/`Task` validation, `FileMask` glob matching (`**`), steering prompt assembly, fail-closed `ParseReviewVerdict`, 8-status `Run` & `Engine.Step` | Third-party imports, `os/exec`, filesystem writes, unpinned models (`*-latest`, `opus`, `pro`, `""`), same-vendor review (unless `allow_same_vendor = true`) | Wired |
 | `internal/store` | Persisting `<git-common-dir>/sluice/runs/<id>/run.json` (`SchemaVersion: 1`) sorted by `CreatedAt` | In-place overwrites (always `CreateTemp` + `Close` + `Rename`), unknown JSON fields, path-separator IDs | Wired |
-| `internal/verify` | Sequential execution of `Config.Verify` commands in `WorktreeDir` under a shared deadline and `16384`-byte `tailBuffer` | Shell interpolation (`sh -c`), orphan background test processes (`syscall.Kill(-pid, SIGKILL)`), spending model tokens | Wired |
+| `internal/verify` | Sequential execution of `Config.Verify` commands in `WorktreeDir` under a shared deadline and `16384`-byte `tailBuffer` | Shell interpolation (`sh -c`), counting a command that never started as a red check, spending model tokens | Wired |
 | `internal/workspace` | Linked worktrees (`sluice/<id>`), NUL-delimited `git status --porcelain=v1 -z -uall` mask checks, `--no-verify` checkpoint commits, `os.OpenRoot` citation checks | Trimming leading porcelain status spaces, running untrusted repo git hooks, symlink/parent traversal out of `worktreeDir` | Wired |
 | `internal/agent` | Routing `TurnSpec.Pin.Vendor` to `FakeCLI` or `LiveCLI`; per-vendor argv, env scrubbing, turn sandbox policy, and login staging | Unregistered vendor names, silent timeouts, bypass flags on an unconfined turn, keyring-only logins | Wired |
+| `internal/executor` | Mode selection, trampoline start, process-group supervision, deadline and cancellation, `Outcome` | Vendor arguments, check order, reading a wrapper's exit status as the command's | Wired |
 | `internal/sandbox` | Rendering a vendor-neutral `Policy` as a Seatbelt profile or `bwrap` argv; scratch runtime directories | Any internal import, vendor names, running a command unconfined when the backend is missing | Wired |
 | `internal/architecture` | `go test` checks enforcing stdlib-only core, zero leaf cross-imports, and no library `os.Exit`/`panic` | Runtime overhead (test-only package) | Wired |

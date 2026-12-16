@@ -219,7 +219,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 		},
 	}
 
-	router := agent.NewRouter()
+	router := agent.NewRouter(newHost(t, nil))
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			got, err := router.Invoke(t.Context(), orchestrator.TurnSpec{

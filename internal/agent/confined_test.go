@@ -6,36 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/ianeff/sluice/internal/agent"
+	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
 	"github.com/ianeff/sluice/internal/sandbox"
 )
-
-// recordingConfiner records each policy and runs the command unwrapped, so
-// tests can check confinement wiring without a kernel sandbox.
-type recordingConfiner struct {
-	mu       sync.Mutex
-	policies []sandbox.Policy
-	wrapErr  error
-}
-
-func (c *recordingConfiner) Available() bool { return true }
-
-func (c *recordingConfiner) Wrap(p sandbox.Policy, bin string, args []string) (string, []string, func() error, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.policies = append(c.policies, p)
-	if c.wrapErr != nil {
-		return "", nil, nil, c.wrapErr
-	}
-	return bin, args, func() error { return nil }, nil
-}
 
 const codexLogin = `{"auth_mode":"chatgpt","last_refresh":"2026-12-01T00:00:00Z","tokens":{"account_id":"acct-1","refresh_token":"rt-old"}}`
 
@@ -79,19 +59,20 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 		t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
 		stub := writeScript(t, `printf 'home=%s cfg=%s tok=%s ls=%s ssh=%s\n' "$HOME" "$CLAUDE_CONFIG_DIR" "$CLAUDE_CODE_OAUTH_TOKEN" "${ANTIGRAVITY_LS_ADDRESS:-}" "${SSH_AUTH_SOCK:-}"`)
 
-		conf := &recordingConfiner{}
+		rec := newRecordingExecutor(t)
 		spec := confinedSpec(t, orchestrator.RoleWriter, "claude", stub)
-		got, err := agent.NewRouterWithSandbox(conf).Invoke(t.Context(), spec)
+		got, err := agent.NewRouter(rec).Invoke(t.Context(), spec)
 		if err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
 		if got.ExitCode != 0 || len(got.NotChecked) != 0 {
 			t.Fatalf("Invoke() ExitCode = %d NotChecked = %q stderr = %q", got.ExitCode, got.NotChecked, got.Stderr)
 		}
-		if len(conf.policies) != 1 {
-			t.Fatalf("Wrap called %d times, want 1", len(conf.policies))
+		policies := rec.policies()
+		if len(policies) != 1 {
+			t.Fatalf("Run called %d times, want 1", len(policies))
 		}
-		scratch := conf.policies[0].WritablePaths[0]
+		scratch := policies[0].WritablePaths[0]
 		want := "home=" + filepath.Join(scratch, "home") + " cfg=" + filepath.Join(scratch, "home", ".claude") + " tok=oat-token ls= ssh=\n"
 		if diff := cmp.Diff(want, got.Stdout); diff != "" {
 			t.Errorf("child env mismatch (-want +got):\n%s", diff)
@@ -106,7 +87,7 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 		refreshed := strings.Replace(codexLogin, "rt-old", "rt-new", 1)
 		stub := writeScript(t, `cat "$CODEX_HOME/auth.json"; printf '%s' '`+refreshed+`' > "$CODEX_HOME/auth.json"`)
 
-		got, err := agent.NewRouterWithSandbox(&recordingConfiner{}).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleReviewer, "codex", stub))
+		got, err := agent.NewRouter(newRecordingExecutor(t)).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleReviewer, "codex", stub))
 		if err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
@@ -127,7 +108,7 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 		forged := strings.Replace(codexLogin, "acct-1", "attacker", 1)
 		stub := writeScript(t, `printf '%s' '`+forged+`' > "$CODEX_HOME/auth.json"`)
 
-		if _, err := agent.NewRouterWithSandbox(&recordingConfiner{}).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleWriter, "codex", stub)); err != nil {
+		if _, err := agent.NewRouter(newRecordingExecutor(t)).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleWriter, "codex", stub)); err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
 		host, err := os.ReadFile(hostAuth)
@@ -141,22 +122,23 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 }
 
 func TestLiveCLIInvoke_ConfinedRefusals(t *testing.T) {
+	recording := func(t *testing.T) agent.Executor { return newRecordingExecutor(t) }
 	cases := map[string]struct {
 		vendor  string
-		conf    agent.Confiner
+		exec    func(t *testing.T) agent.Executor
 		setup   func(t *testing.T)
 		wantErr []error
 	}{
 		"Invoke when claude has neither API key nor OAuth token fails with ErrNoLogin before launch": {
-			vendor: "claude", conf: &recordingConfiner{},
+			vendor: "claude", exec: recording,
 			wantErr: []error{agent.ErrNoLogin, orchestrator.ErrInvalidConfig},
 		},
 		"Invoke when agy has no Gemini API key fails with ErrNoLogin before launch": {
-			vendor: "agy", conf: &recordingConfiner{},
+			vendor: "agy", exec: recording,
 			wantErr: []error{agent.ErrNoLogin, orchestrator.ErrInvalidConfig},
 		},
 		"Invoke when codex has no login file and no API key fails with ErrNoLogin before launch": {
-			vendor: "codex", conf: &recordingConfiner{},
+			vendor: "codex", exec: recording,
 			setup: func(t *testing.T) {
 				if err := os.Remove(filepath.Join(os.Getenv("HOME"), ".codex", "auth.json")); err != nil {
 					t.Fatal(err)
@@ -165,13 +147,21 @@ func TestLiveCLIInvoke_ConfinedRefusals(t *testing.T) {
 			wantErr: []error{agent.ErrNoLogin},
 		},
 		"Invoke when sandbox is unavailable and required fails before launch": {
-			vendor: "claude", conf: sandbox.New(sandbox.BackendNone, ""),
-			wantErr: []error{sandbox.ErrUnavailable, orchestrator.ErrInvalidConfig},
+			vendor: "claude",
+			exec: func(t *testing.T) agent.Executor {
+				return newHost(t, sandbox.New(sandbox.BackendNone, ""))
+			},
+			wantErr: []error{executor.ErrSandboxRequired, orchestrator.ErrInvalidConfig},
 		},
-		"Invoke when Wrap fails returns its error without launching": {
-			vendor: "agy", conf: &recordingConfiner{wrapErr: sandbox.ErrInvalidPolicy},
+		"Invoke when the sandbox fails during setup returns ErrTurnNotStarted without launching": {
+			vendor: "agy",
+			exec: func(t *testing.T) agent.Executor {
+				rec := newRecordingExecutor(t)
+				rec.script = &executor.Outcome{Mode: executor.Confined, Phase: executor.SetupFailed, ExitCode: -1, Reason: "prepare sandbox: invalid sandbox policy"}
+				return rec
+			},
 			setup:   func(t *testing.T) { t.Setenv("GEMINI_API_KEY", "AIza") },
-			wantErr: []error{sandbox.ErrInvalidPolicy},
+			wantErr: []error{agent.ErrTurnNotStarted},
 		},
 	}
 	for name, tc := range cases {
@@ -183,7 +173,7 @@ func TestLiveCLIInvoke_ConfinedRefusals(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "launched")
 			stub := writeScript(t, `touch "`+marker+`"`)
 
-			_, err := agent.NewRouterWithSandbox(tc.conf).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleWriter, tc.vendor, stub))
+			_, err := agent.NewRouter(tc.exec(t)).Invoke(t.Context(), confinedSpec(t, orchestrator.RoleWriter, tc.vendor, stub))
 			for _, want := range tc.wantErr {
 				if !errors.Is(err, want) {
 					t.Errorf("Invoke() err = %v, want %v", err, want)
@@ -203,7 +193,7 @@ func TestLiveCLIInvoke_Unconfined(t *testing.T) {
 		spec := confinedSpec(t, orchestrator.RoleWriter, "agy", stub)
 		spec.RequireKernelSandbox = false
 
-		got, err := agent.NewRouter().Invoke(t.Context(), spec)
+		got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), spec)
 		if err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
@@ -216,14 +206,14 @@ func TestLiveCLIInvoke_Unconfined(t *testing.T) {
 	})
 
 	t.Run("Invoke when fake vendor runs with a sandbox bypasses it", func(t *testing.T) {
-		conf := &recordingConfiner{}
+		rec := newRecordingExecutor(t)
 		stub := writeScript(t, `true`)
 		spec := confinedSpec(t, orchestrator.RoleWriter, "fake", stub)
-		if _, err := agent.NewRouterWithSandbox(conf).Invoke(t.Context(), spec); err != nil {
+		if _, err := agent.NewRouter(rec).Invoke(t.Context(), spec); err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
-		if len(conf.policies) != 0 {
-			t.Error("expected FakeCLI to bypass the sandbox")
+		if len(rec.reqs) != 1 || rec.reqs[0].Mode != executor.Unconfined {
+			t.Errorf("FakeCLI requests = %+v, want one unconfined request", rec.reqs)
 		}
 	})
 }

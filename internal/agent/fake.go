@@ -6,36 +6,38 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
 
-const killWaitDelay = 2 * time.Second
+// ErrTurnNotStarted reports that an agent CLI never started because its
+// execution environment failed, so the turn produced no work to judge.
+var ErrTurnNotStarted = errors.New("agent turn did not start")
+
+// Executor runs one command and reports what happened to it;
+// [*executor.Host] satisfies it.
+type Executor interface {
+	Mode(requireSandbox bool) (executor.Mode, error)
+	Run(ctx context.Context, req executor.Request) executor.Outcome
+}
 
 // Router dispatches agent turns to the adapter registered for [orchestrator.TurnSpec.Pin.Vendor].
 type Router struct {
 	adapters map[string]orchestrator.VendorCLI
 }
 
-// NewRouter returns a [Router] pre-configured with "fake", "claude", "codex",
-// and "agy", with live vendors unconfined (see [NewRouterWithSandbox]).
-func NewRouter() *Router {
-	return NewRouterWithSandbox(nil)
-}
-
-// NewRouterWithSandbox returns a [Router] whose live vendor adapters
-// ("claude", "codex", and "agy") run every turn confined by sb as described
-// on [LiveCLI]. The "fake" adapter is never confined.
-func NewRouterWithSandbox(sb Confiner) *Router {
-	live := &LiveCLI{Sandbox: sb}
+// NewRouter returns a [Router] with "fake", "claude", "codex", and "agy"
+// registered, all running through x. The live vendors confine every turn as
+// described on [LiveCLI]; "fake" is never confined.
+func NewRouter(x Executor) *Router {
+	live := &LiveCLI{Exec: x}
 	return &Router{
 		adapters: map[string]orchestrator.VendorCLI{
-			"fake":   &FakeCLI{},
+			"fake":   &FakeCLI{Exec: x},
 			"claude": live,
 			"codex":  live,
 			"agy":    live,
@@ -55,10 +57,16 @@ func (r *Router) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orches
 	return adapter.Invoke(ctx, spec)
 }
 
-// FakeCLI executes TurnSpec.Pin.Binary inside TurnSpec.WorktreeDir with the steering prompt on stdin and SLUICE_ROLE, SLUICE_ATTEMPT and SLUICE_MODEL set in the environment.
-type FakeCLI struct{}
+// FakeCLI executes TurnSpec.Pin.Binary unconfined inside
+// TurnSpec.WorktreeDir with the steering prompt on stdin and SLUICE_ROLE,
+// SLUICE_ATTEMPT and SLUICE_MODEL set in the environment. It exists for
+// offline tests and the demo, and ignores TurnSpec.RequireKernelSandbox.
+type FakeCLI struct {
+	Exec Executor // required; runs every turn
+}
 
-// Invoke runs the configured script or binary inside an isolated process group.
+// Invoke runs the configured script or binary inside an isolated process
+// group, with the same result contract as [LiveCLI.Invoke].
 func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.TurnOutput{}, err
@@ -69,73 +77,49 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		return orchestrator.TurnOutput{}, err
 	}
 
-	extraEnv := []string{
-		"SLUICE_ROLE=" + string(spec.Role),
-		"SLUICE_ATTEMPT=" + strconv.Itoa(spec.Attempt),
-		"SLUICE_MODEL=" + spec.Pin.Model,
-	}
-
-	env := append(ScrubEnv(os.Environ(), spec.Pin.Vendor), extraEnv...)
-	return execTurn(ctx, spec, bin, nil, env, spec.Prompt)
+	env := append(ScrubEnv(os.Environ(), spec.Pin.Vendor),
+		"SLUICE_ROLE="+string(spec.Role),
+		"SLUICE_ATTEMPT="+strconv.Itoa(spec.Attempt),
+		"SLUICE_MODEL="+spec.Pin.Model,
+	)
+	return runTurn(ctx, f.Exec, spec, executor.Request{
+		Mode:  executor.Unconfined,
+		Argv:  []string{bin},
+		Dir:   spec.WorktreeDir,
+		Env:   env,
+		Stdin: strings.NewReader(spec.Prompt),
+	})
 }
 
-// execTurn runs bin with exactly env in spec.WorktreeDir inside its own
-// process group, killing the whole group on cancellation or spec.Timeout.
-func execTurn(ctx context.Context, spec orchestrator.TurnSpec, bin string, args, env []string,
-	stdin string,
-) (orchestrator.TurnOutput, error) {
-	runCtx := ctx
-	cancel := func() {}
+// runTurn runs req through x under spec.Timeout and maps the
+// [executor.Outcome] to the turn contract described on [LiveCLI.Invoke].
+func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, req executor.Request) (orchestrator.TurnOutput, error) {
 	if spec.Timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, spec.Timeout)
+		req.Deadline = time.Now().Add(spec.Timeout)
 	}
-	defer cancel()
-
-	//nolint:gosec // G204: pinned vendor CLI or operator-configured binary from sluice.toml
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	cmd.Dir = spec.WorktreeDir
-	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-	cmd.WaitDelay = killWaitDelay
-
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	req.Stdout, req.Stderr = &stdout, &stderr
 
-	start := time.Now()
-	err := cmd.Run()
-	dur := time.Since(start).Milliseconds()
-
-	if err == nil {
+	out := x.Run(ctx, req)
+	switch out.Phase {
+	case executor.Exited:
 		return orchestrator.TurnOutput{
 			Stdout:     stdout.String(),
 			Stderr:     stderr.String(),
-			ExitCode:   0,
-			DurationMS: dur,
+			ExitCode:   out.ExitCode,
+			DurationMS: out.Duration.Milliseconds(),
 		}, nil
+	case executor.Canceled:
+		if err := ctx.Err(); err != nil {
+			return orchestrator.TurnOutput{}, err
+		}
+		return orchestrator.TurnOutput{}, context.Canceled
+	case executor.DeadlineExceeded:
+		if !out.Started {
+			return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
+		}
+		return orchestrator.TurnOutput{}, fmt.Errorf("agent turn timed out after %s: %w", spec.Timeout, context.DeadlineExceeded)
+	default:
+		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 	}
-	if ctx.Err() != nil {
-		return orchestrator.TurnOutput{}, ctx.Err()
-	}
-	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		return orchestrator.TurnOutput{}, fmt.Errorf("agent turn timed out after %s: %w",
-			spec.Timeout, context.DeadlineExceeded)
-	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return orchestrator.TurnOutput{
-			Stdout:     stdout.String(),
-			Stderr:     stderr.String(),
-			ExitCode:   exitErr.ExitCode(),
-			DurationMS: dur,
-		}, nil
-	}
-	return orchestrator.TurnOutput{}, fmt.Errorf("invoke %q: %w", bin, err)
 }

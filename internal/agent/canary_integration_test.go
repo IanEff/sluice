@@ -64,7 +64,7 @@ func TestLiveSandboxCanary(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			out, err := (&agent.LiveCLI{Sandbox: sb}).Invoke(t.Context(), orchestrator.TurnSpec{
+			out, err := (&agent.LiveCLI{Exec: newHost(t, sb)}).Invoke(t.Context(), orchestrator.TurnSpec{
 				Role:        orchestrator.RoleWriter,
 				Pin:         orchestrator.AgentPin{Vendor: vendor, Model: model, Binary: binary},
 				WorktreeDir: wt,

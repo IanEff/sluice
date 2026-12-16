@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
 	"github.com/ianeff/sluice/internal/sandbox"
 )
@@ -19,64 +20,66 @@ import (
 // CLI's own --sandbox flag and the post-turn git FileMask check.
 const UnconfinedNote = "os_kernel_sandbox (unavailable; vendor --sandbox flags and post-turn git FileMask only)"
 
-// Confiner runs a command inside an OS kernel sandbox; [sandbox.Sandbox]
-// satisfies it.
-type Confiner interface {
-	Available() bool
-	Wrap(p sandbox.Policy, bin string, args []string) (wrappedBin string, wrappedArgs []string, cleanup func() error, err error)
-}
-
 // LiveCLI invokes pinned "claude", "codex", and "agy" CLIs headlessly inside
-// [orchestrator.TurnSpec.WorktreeDir]. It never passes a permission-bypass
-// flag unless Sandbox confines the turn, and gives any role other than
-// [orchestrator.RoleWriter] read-only tools.
+// [orchestrator.TurnSpec.WorktreeDir] through an [Executor]. It never passes a
+// permission-bypass flag unless the Executor confines the turn, and gives any
+// role other than [orchestrator.RoleWriter] read-only tools.
 //
-// When Sandbox is available, every turn runs confined: the vendor's own
-// sandbox is switched off (macOS refuses a second Seatbelt sandbox inside the
-// first), HOME and the vendor config directory point into a fresh
-// [sandbox.Scratch], only the pinned vendor's login is staged there, the
-// operator's credential stores ([sandbox.DefaultHiddenPaths]) are unreadable,
-// and writes are limited to the scratch tree plus — for writers — the
-// worktree minus .git and the mask's concrete Deny paths. When Sandbox is
-// unavailable, a turn whose spec requires the sandbox fails before launch;
-// otherwise it runs under the vendor's own sandbox flags and reports
-// [UnconfinedNote].
+// When the Executor confines, every turn runs with the vendor's own sandbox
+// switched off (macOS refuses a second Seatbelt sandbox inside the first),
+// HOME and the vendor config directory pointed into a fresh
+// [sandbox.Scratch], only the pinned vendor's login staged there, the
+// operator's credential stores ([sandbox.DefaultHiddenPaths]) unreadable, and
+// writes limited to the scratch tree plus — for writers — the worktree minus
+// .git and the mask's concrete Deny paths. When the Executor cannot confine, a
+// turn whose spec requires the sandbox fails before launch; otherwise it runs
+// under the vendor's own sandbox flags and reports [UnconfinedNote].
 type LiveCLI struct {
-	Sandbox Confiner // confines every turn when non-nil and available
+	Exec Executor // required; runs every turn
 }
 
 // Invoke executes one non-interactive vendor CLI turn in an isolated process
 // group, feeding [orchestrator.TurnSpec.Prompt] on stdin. Non-zero CLI exits
-// are returned in [orchestrator.TurnOutput.ExitCode] with a nil error;
-// missing credentials, a required but unavailable sandbox, startup,
-// cancellation, and timeout failures return a wrapped error.
+// are returned in [orchestrator.TurnOutput.ExitCode] with a nil error.
+// Missing credentials and a required but unavailable sandbox fail with
+// [orchestrator.ErrInvalidConfig] before launch; a turn that never started
+// fails with [ErrTurnNotStarted]; cancellation and timeout return a wrapped
+// context error.
 func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.TurnOutput{}, err
 	}
 
-	confined := l.Sandbox != nil && l.Sandbox.Available()
-	if !confined && spec.RequireKernelSandbox {
-		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %w: %w", spec.Pin.Vendor, sandbox.ErrUnavailable, orchestrator.ErrInvalidConfig)
+	mode, err := l.Exec.Mode(spec.RequireKernelSandbox)
+	if err != nil {
+		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %w: %w", spec.Pin.Vendor, err, orchestrator.ErrInvalidConfig)
 	}
+	confined := mode == executor.Confined
 
 	bin, args, stdin, err := BuildVendorArgv(spec, confined)
 	if err != nil {
 		return orchestrator.TurnOutput{}, err
 	}
+	req := executor.Request{
+		Mode:  mode,
+		Argv:  append([]string{bin}, args...),
+		Dir:   spec.WorktreeDir,
+		Env:   ScrubEnv(os.Environ(), spec.Pin.Vendor),
+		Stdin: strings.NewReader(stdin),
+	}
 
 	if !confined {
-		out, err := execTurn(ctx, spec, bin, args, ScrubEnv(os.Environ(), spec.Pin.Vendor), stdin)
+		out, err := runTurn(ctx, l.Exec, spec, req)
 		if err != nil {
 			return orchestrator.TurnOutput{}, err
 		}
 		out.NotChecked = []string{UnconfinedNote}
 		return out, nil
 	}
-	return l.invokeConfined(ctx, spec, bin, args, stdin)
+	return l.invokeConfined(ctx, spec, req)
 }
 
-func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec, bin string, args []string, stdin string) (orchestrator.TurnOutput, error) {
+func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec, req executor.Request) (orchestrator.TurnOutput, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return orchestrator.TurnOutput{}, fmt.Errorf("resolve home for agent sandbox: %w", err)
@@ -91,7 +94,7 @@ func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec
 		}
 	}()
 
-	environ := withoutHostIPC(ScrubEnv(os.Environ(), spec.Pin.Vendor))
+	environ := withoutHostIPC(req.Env)
 	login, err := stageLogin(spec.Pin.Vendor, scratch, environ, home)
 	if err != nil {
 		return orchestrator.TurnOutput{}, err
@@ -102,22 +105,12 @@ func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec
 		}
 	}()
 
-	policy, err := TurnPolicy(spec, scratch.Root, sandbox.DefaultHiddenPaths(home))
+	req.Policy, err = TurnPolicy(spec, scratch.Root, sandbox.DefaultHiddenPaths(home))
 	if err != nil {
 		return orchestrator.TurnOutput{}, err
 	}
-	wbin, wargs, cleanup, err := l.Sandbox.Wrap(policy, bin, args)
-	if err != nil {
-		return orchestrator.TurnOutput{}, fmt.Errorf("sandbox %s turn: %w", spec.Pin.Vendor, err)
-	}
-	defer func() {
-		if err := cleanup(); err != nil {
-			slog.Warn("clean up agent sandbox", "err", err)
-		}
-	}()
-
-	env := sandbox.OverrideEnv(scratch.Env(environ), login.env...)
-	return execTurn(ctx, spec, wbin, wargs, env, stdin)
+	req.Env = sandbox.OverrideEnv(scratch.Env(environ), login.env...)
+	return runTurn(ctx, l.Exec, spec, req)
 }
 
 // TurnPolicy derives the kernel [sandbox.Policy] for one confined turn.
@@ -169,7 +162,7 @@ func protectedRelPaths(deny []string) []string {
 	return slices.Compact(rels)
 }
 
-// BuildVendorArgv translates spec into the resolved executable, CLI flags,
+// BuildVendorArgv translates spec into the executable, CLI flags,
 // and stdin payload for "claude", "codex", or "agy". Any role other than
 // [orchestrator.RoleWriter] receives read-only tools. confined reports
 // whether sluice's kernel sandbox wraps the turn: when true the vendor's own

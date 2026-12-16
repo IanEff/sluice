@@ -19,6 +19,7 @@ import (
 
 	"github.com/ianeff/sluice/internal/agent"
 	"github.com/ianeff/sluice/internal/config"
+	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
 	"github.com/ianeff/sluice/internal/sandbox"
 	"github.com/ianeff/sluice/internal/store"
@@ -43,6 +44,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case executor.TrampolineArg:
+		return executor.RunTrampoline(args[1:])
 	case "-h", "--help", "help":
 		return cmdHelp(args[1:], stdout, stderr)
 	case "run":
@@ -124,7 +127,11 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	eng := newEngine(ws, st, stdout)
+	eng, err := newEngine(ws, st, stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice run: %v\n", err)
+		return 2
+	}
 	r, err := eng.StartNew(ctx, cfg, task)
 	return exitCodeForRun(r, err, stderr)
 }
@@ -175,7 +182,11 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 2
 	}
 
-	eng := newEngine(ws, st, stdout)
+	eng, err := newEngine(ws, st, stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
+		return 2
+	}
 	if err := eng.PrepareResume(&r); err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
@@ -270,17 +281,23 @@ func openEnv(ctx context.Context, repoDir string) (*workspace.Git, *store.Store,
 	return ws, st, nil
 }
 
-func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) *orchestrator.Engine {
-	sb := sandbox.Detect()
+// newEngine wires one [executor.Host] over the detected kernel sandbox into
+// both the verify floor and the agent router, so every process a run starts
+// goes through the same execution boundary.
+func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) (*orchestrator.Engine, error) {
+	x, err := executor.New(sandbox.Detect())
+	if err != nil {
+		return nil, err
+	}
 	return &orchestrator.Engine{
 		Store:     st,
 		Workspace: ws,
-		Verifier:  verify.NewConfined(sb),
-		Agents:    agent.NewRouterWithSandbox(sb),
+		Verifier:  verify.New(x),
+		Agents:    agent.NewRouter(x),
 		OnStep: func(r orchestrator.Run) {
 			printStep(stdout, r)
 		},
-	}
+	}, nil
 }
 
 func exitCodeForRun(r orchestrator.Run, err error, stderr io.Writer) int {

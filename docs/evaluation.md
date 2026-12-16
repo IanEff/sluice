@@ -29,7 +29,7 @@ These are decisions, not proposed names for persisted states. Infrastructure fai
 
 ## Execution and failure attribution (A1–A3)
 
-Today `Confiner.Wrap` returns host argv. Replace that **caller-facing** interface with a shared executor for live turns and verification. Keep the existing policy renderers behind it. Do not add a hypothetical guest backend.
+`internal/executor` replaced the caller-facing `Confiner.Wrap` for live turns and verification. The policy renderers stay behind it; no guest backend was added.
 
 | Owner | Responsibility |
 |---|---|

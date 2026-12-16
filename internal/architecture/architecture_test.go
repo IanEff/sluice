@@ -53,29 +53,35 @@ func TestOrchestratorIsPureStdlib(t *testing.T) {
 	}
 }
 
-// TestSandboxIsStdlibFoundation pins internal/sandbox as a foundation that
-// leaf packages may share: it imports only the standard library, so it can
-// know nothing about run state, git, or agent vendors, and swapping its
-// backend (for example, to a container or microVM) touches no caller.
-func TestSandboxIsStdlibFoundation(t *testing.T) {
+// TestFoundationPackagesStayBelowLeaves pins the packages leaf adapters may
+// share. internal/sandbox imports only the standard library, so it knows
+// nothing about run state, git, or agent vendors. internal/executor adds only
+// internal/sandbox, so process supervision stays one layer that agent turns
+// and verify checks both go through, and swapping the sandbox backend touches
+// no leaf.
+func TestFoundationPackagesStayBelowLeaves(t *testing.T) {
 	t.Parallel()
 
-	target := modulePath + "/internal/sandbox"
-	found := false
+	allowed := map[string][]string{
+		modulePath + "/internal/sandbox":  nil,
+		modulePath + "/internal/executor": {modulePath + "/internal/sandbox"},
+	}
+	byPath := make(map[string]listedPackage)
 	for _, pkg := range listModulePackages(t) {
-		if pkg.ImportPath != target {
+		byPath[pkg.ImportPath] = pkg
+	}
+	for target, internal := range allowed {
+		pkg, ok := byPath[target]
+		if !ok {
+			t.Errorf("package %q not found in go list output", target)
 			continue
 		}
-		found = true
 		for _, imp := range pkg.Imports {
 			firstSeg, _, _ := strings.Cut(imp, "/")
-			if strings.Contains(firstSeg, ".") {
-				t.Errorf("%s imports non-stdlib package %q", target, imp)
+			if strings.Contains(firstSeg, ".") && !slices.Contains(internal, imp) {
+				t.Errorf("%s imports %q; it may import only the standard library and %q", target, imp, internal)
 			}
 		}
-	}
-	if !found {
-		t.Fatalf("package %q not found in go list output", target)
 	}
 }
 
