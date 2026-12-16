@@ -542,9 +542,18 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 		r.ID, r.Status, r.Branch, shortSHA(r.BaseSHA), shortSHA(r.HeadSHA), r.Attempt, r.Config.MaxAttempts, r.Task.Goal)
 	if r.Status == orchestrator.StatusHalted {
 		fmt.Fprintf(w, "Halted:   %s at %s — %s\n", r.HaltKind, r.LastStage, r.HaltReason)
+		if cause, ok := haltCauses[r.HaltCategory]; ok {
+			fmt.Fprintf(w, "Cause:    %s (%s)\n", cause, r.HaltCategory)
+		}
 	}
 	for _, att := range r.Attempts {
 		fmt.Fprintf(w, "\nAttempt %d (commit %s):\n", att.Number, shortSHA(att.CommitSHA))
+		if att.Writer != nil {
+			fmt.Fprintf(w, "  writer:     %s/%s — %s\n", att.Writer.Vendor, att.Writer.Model, describeExecution(att.Writer.Execution))
+		}
+		if att.WriterTimedOut {
+			fmt.Fprintln(w, "  timed out:  edits discarded, no checkpoint")
+		}
 		if len(att.ChangedFiles) > 0 {
 			fmt.Fprintf(w, "  changed:    %s\n", strings.Join(att.ChangedFiles, ", "))
 		}
@@ -553,6 +562,12 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 		}
 		if att.Verify != nil {
 			fmt.Fprintf(w, "  verify:     green=%t (%d command(s))\n", att.Verify.Green, len(att.Verify.Commands))
+			for _, c := range att.Verify.Commands {
+				fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
+			}
+		}
+		if att.Reviewer != nil {
+			fmt.Fprintf(w, "  reviewer:   %s/%s — %s\n", att.Reviewer.Vendor, att.Reviewer.Model, describeExecution(att.Reviewer.Execution))
 		}
 		if att.Review != nil {
 			fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)\n",
@@ -565,6 +580,54 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 	if len(r.NotChecked) > 0 {
 		fmt.Fprintf(w, "\nNot checked: %s\n", strings.Join(r.NotChecked, "; "))
 	}
+}
+
+// haltCauses tells the operator, per [orchestrator.HaltCategory], whether the
+// code, the environment, or a decision about more attempts needs attention.
+var haltCauses = map[orchestrator.HaltCategory]string{
+	orchestrator.HaltWorkspace:    "a git or worktree operation failed; check the repository",
+	orchestrator.HaltPrerequisite: "refused before anything started; fix the login, sandbox, or config",
+	orchestrator.HaltNotStarted:   "a command never ran, so the code was not evaluated; fix the environment",
+	orchestrator.HaltAgentFailed:  "an agent CLI ran and failed",
+	orchestrator.HaltBadVerdict:   "the reviewer's output was not a usable verdict",
+	orchestrator.HaltScope:        "a turn changed paths outside its FileMask",
+	orchestrator.HaltNoChange:     "the writer made no change",
+	orchestrator.HaltBudget:       "max_attempts is used up",
+}
+
+// describeExecution renders what happened to one process, or that none was
+// started.
+func describeExecution(x *orchestrator.Execution) string {
+	if x == nil {
+		return "refused before starting a process"
+	}
+	where := x.Mode
+	if x.Backend != "" {
+		where += " " + x.Backend
+	}
+	took := (time.Duration(x.DurationMS) * time.Millisecond).String()
+	switch {
+	case x.Outcome == orchestrator.ExecExited && x.ExitCode != nil:
+		return fmt.Sprintf("exited %d (%s, %s)", *x.ExitCode, where, took)
+	case x.Outcome == orchestrator.ExecDeadline && x.Started:
+		return fmt.Sprintf("ran past its deadline (%s, %s)", where, took)
+	case x.Outcome == orchestrator.ExecCanceled:
+		return fmt.Sprintf("canceled (%s, %s)", where, took)
+	default:
+		return fmt.Sprintf("never started: %s (%s)", x.Reason, where)
+	}
+}
+
+// describeCommand renders one verify command, falling back to the exit code
+// alone for records written before execution facts were kept.
+func describeCommand(c orchestrator.CommandResult) string {
+	if c.Execution != nil {
+		return describeExecution(c.Execution)
+	}
+	if c.TimedOut {
+		return "timed out"
+	}
+	return fmt.Sprintf("exit %d", c.ExitCode)
 }
 
 func shortSHA(sha string) string {

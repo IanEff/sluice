@@ -151,7 +151,7 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusQueued, HaltInfra, err.Error())
+		return halt(r, StatusQueued, HaltInfra, HaltWorkspace, err.Error())
 	}
 	r.WorktreeDir = dir
 	r.Branch = branch
@@ -162,12 +162,26 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 	return nil
 }
 
-func halt(r *Run, stage RunStatus, kind HaltKind, reason string) error {
+func halt(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, reason string) error {
 	r.Status = StatusHalted
 	r.LastStage = stage
 	r.HaltKind = kind
+	r.HaltCategory = category
 	r.HaltReason = reason
 	return nil
+}
+
+// turnFailure classifies an agent turn that returned an error, from what its
+// adapter reported about the process.
+func turnFailure(x *Execution) HaltCategory {
+	switch {
+	case x == nil:
+		return HaltPrerequisite
+	case !x.Started:
+		return HaltNotStarted
+	default:
+		return HaltAgentFailed
+	}
 }
 
 func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
@@ -176,12 +190,12 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	docs, err := e.loadSteering(r)
 	if err != nil {
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	var prev *AttemptRecord
@@ -202,21 +216,24 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	upsertAttempt(r, AttemptRecord{
+		Number: r.Attempt,
+		Writer: &TurnRecord{Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution},
+	})
+	recordNotChecked(r, out.NotChecked)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if errors.Is(err, ErrTurnTimedOut) {
-			upsertAttempt(r, AttemptRecord{Number: r.Attempt, WriterTimedOut: true})
+			currentAttempt(r).WriterTimedOut = true
 			return spendAttempt(r, StatusWriting, "writer timed out after max_attempts")
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, turnFailure(out.Execution), err.Error())
 	}
 
-	recordNotChecked(r, out.NotChecked)
-
 	if out.ExitCode != 0 {
-		return halt(r, StatusWriting, HaltInfra, fmt.Sprintf("writer exited with code %d", out.ExitCode))
+		return halt(r, StatusWriting, HaltInfra, HaltAgentFailed, fmt.Sprintf("writer exited with code %d", out.ExitCode))
 	}
 
 	commitMsg := fmt.Sprintf("sluice(%s): attempt %d", r.ID, r.Attempt)
@@ -225,22 +242,20 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
+	att := currentAttempt(r)
 	if len(violations) > 0 {
-		upsertAttempt(r, AttemptRecord{Number: r.Attempt, MaskViolations: violations})
-		return halt(r, StatusWriting, HaltCode, "writer violated FileMask")
+		att.MaskViolations = violations
+		return halt(r, StatusWriting, HaltCode, HaltScope, "writer violated FileMask")
 	}
 	if newSHA == startSHA {
-		return halt(r, StatusWriting, HaltCode, "writer produced no changes")
+		return halt(r, StatusWriting, HaltCode, HaltNoChange, "writer produced no changes")
 	}
 
 	r.HeadSHA = newSHA
-	upsertAttempt(r, AttemptRecord{
-		Number:       r.Attempt,
-		CommitSHA:    newSHA,
-		ChangedFiles: changed,
-	})
+	att.CommitSHA = newSHA
+	att.ChangedFiles = changed
 	r.Status = StatusVerifying
 	return nil
 }
@@ -288,13 +303,18 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return halt(r, StatusVerifying, HaltInfra, err.Error())
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	recordNotChecked(r, res.NotChecked)
+	if err != nil {
+		category := HaltPrerequisite
+		if len(res.Commands) > 0 {
+			currentAttempt(r).Verify = &res
+			category = HaltNotStarted
+		}
+		return halt(r, StatusVerifying, HaltInfra, category, err.Error())
+	}
 
 	currentAttempt(r).Verify = &res
 	if res.Green {
@@ -312,7 +332,7 @@ func spendAttempt(r *Run, stage RunStatus, reason string) error {
 		r.Status = StatusWriting
 		return nil
 	}
-	return halt(r, stage, HaltCode, reason)
+	return halt(r, stage, HaltCode, HaltBudget, reason)
 }
 
 func currentAttempt(r *Run) *AttemptRecord {
@@ -328,7 +348,7 @@ func currentAttempt(r *Run) *AttemptRecord {
 func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	docs, err := e.loadSteering(r)
 	if err != nil {
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	mask := ReviewerMask()
@@ -348,26 +368,30 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		return ctx.Err()
 	}
 	recordNotChecked(r, out.NotChecked)
+	currentAttempt(r).Reviewer = &TurnRecord{Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution}
 
 	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 	if len(violations) > 0 {
 		currentAttempt(r).MaskViolations = violations
-		return halt(r, StatusReviewing, HaltCode, "reviewer violated read-only FileMask")
+		return halt(r, StatusReviewing, HaltCode, HaltScope, "reviewer violated read-only FileMask")
 	}
 
-	if invokeErr != nil || out.ExitCode != 0 {
-		return halt(r, StatusReviewing, HaltInfra, "reviewer subprocess failed")
+	if invokeErr != nil {
+		return halt(r, StatusReviewing, HaltInfra, turnFailure(out.Execution), invokeErr.Error())
+	}
+	if out.ExitCode != 0 {
+		return halt(r, StatusReviewing, HaltInfra, HaltAgentFailed, fmt.Sprintf("reviewer exited with code %d", out.ExitCode))
 	}
 
 	raw, err := ParseReviewVerdict(out.Stdout)
 	if err != nil {
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltBadVerdict, err.Error())
 	}
 
 	kept, dropped, err := e.Workspace.VerifyFindings(ctx, r.WorktreeDir, raw.Findings)
@@ -375,7 +399,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	recordNotChecked(r, raw.NotChecked)
@@ -397,7 +421,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	}
 
 	if raw.Verdict == VerdictRevise && blockingKept == 0 {
-		return halt(r, StatusReviewing, HaltInfra, "reviewer returned revise but all blocking citations failed verification")
+		return halt(r, StatusReviewing, HaltInfra, HaltBadVerdict, "reviewer returned revise but all blocking citations failed verification")
 	}
 	if raw.Verdict == VerdictApprove && blockingKept == 0 {
 		r.Status = StatusNeedsHuman
@@ -418,6 +442,7 @@ func (e *Engine) PrepareResume(r *Run) error {
 	}
 	r.Status = next
 	r.HaltKind = ""
+	r.HaltCategory = ""
 	r.HaltReason = ""
 	return nil
 }

@@ -65,8 +65,11 @@ const (
 
 // Outcome is what [Host.Run] observed about one command.
 type Outcome struct {
-	Mode  Mode
-	Phase Phase
+	Mode Mode
+	// Backend is the sandbox wrapper of a [Confined] request, or
+	// [sandbox.BackendNone].
+	Backend sandbox.Backend
+	Phase   Phase
 	// Started is true only when the trampoline reported that it handed
 	// control to the requested command. A wrapper exit status never sets it.
 	Started bool
@@ -152,6 +155,9 @@ func (h *Host) Backend() sandbox.Backend {
 func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	start := time.Now()
 	out := Outcome{Mode: req.Mode, ExitCode: -1}
+	if req.Mode == Confined {
+		out.Backend = h.Backend()
+	}
 	finish := func(phase Phase, reason string) Outcome {
 		out.Phase, out.Reason, out.Duration = phase, reason, time.Since(start)
 		return out

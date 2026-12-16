@@ -47,8 +47,10 @@ func New(root string) *Store {
 	return &Store{rootDir: root}
 }
 
-// Save atomically replaces <root>/<r.ID>/run.json with r. A failure leaves the
-// previous file intact and no temporary file behind. An ID that is empty or
+// Save atomically replaces <root>/<r.ID>/run.json with r, written in the
+// [orchestrator.CurrentSchemaVersion] shape whatever version r was loaded
+// from. A failure leaves the previous file intact and no temporary file
+// behind. An ID that is empty or
 // contains a path separator or dot segment wraps [orchestrator.ErrInvalidTask].
 func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 	if ctx.Err() != nil {
@@ -90,6 +92,7 @@ func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 
 	enc := json.NewEncoder(tempFile)
 	enc.SetIndent("", "  ")
+	r.SchemaVersion = orchestrator.CurrentSchemaVersion
 	if err := enc.Encode(r); err != nil {
 		return fmt.Errorf("encode run %q: %w", r.ID, err)
 	}
@@ -143,6 +146,8 @@ func decodeRun(data []byte) (orchestrator.Run, error) {
 	switch head.SchemaVersion {
 	case 1:
 		return decodeV1(data)
+	case 2:
+		return decodeV2(data)
 	default:
 		return orchestrator.Run{}, fmt.Errorf("schema_version %d, this build reads %d: %w",
 			head.SchemaVersion, orchestrator.CurrentSchemaVersion, ErrUnsupportedSchema)
@@ -152,6 +157,8 @@ func decodeRun(data []byte) (orchestrator.Run, error) {
 // runV1 is the schema-1 persisted shape: the current [orchestrator.Run] plus
 // the require_kernel_sandbox field that records written before
 // allow_unsandboxed carried. Its Config shadows the embedded Run.Config.
+// Because it embeds the current Run, it also accepts the evidence fields
+// schema 2 added; no schema-1 writer produced them.
 type runV1 struct {
 	orchestrator.Run
 	Config configV1 `json:"config"`
@@ -162,6 +169,18 @@ type configV1 struct {
 	// RequireKernelSandbox is nil when the record omits the field, which a
 	// pre-allow_unsandboxed sluice did whenever it was false.
 	RequireKernelSandbox *bool `json:"require_kernel_sandbox"`
+}
+
+// decodeV2 reads the schema-2 shape, which is the current [orchestrator.Run]
+// with no legacy fields.
+func decodeV2(data []byte) (orchestrator.Run, error) {
+	var r orchestrator.Run
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return orchestrator.Run{}, fmt.Errorf("decode schema 2: %w", err)
+	}
+	return r, nil
 }
 
 func decodeV1(data []byte) (orchestrator.Run, error) {

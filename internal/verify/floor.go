@@ -69,8 +69,9 @@ func New(x Executor) *Floor {
 // with [orchestrator.ErrInvalidConfig] when the command list or timeout is
 // invalid or when spec.RequireKernelSandbox is set and the Executor cannot
 // confine; with [ErrCheckNotRun] when a command could not be set up or
-// started; and with the context's error when ctx is canceled. Running
-// unconfined reports [UnconfinedNote].
+// started; and with the context's error when ctx is canceled. After either of
+// the last two, the result still lists every command attempted, the failing
+// one last. Running unconfined reports [UnconfinedNote].
 func (f *Floor) RunFloor(ctx context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.VerifyResult{}, err
@@ -103,11 +104,8 @@ func (f *Floor) RunFloor(ctx context.Context, spec orchestrator.VerifySpec) (orc
 	}()
 
 	res, err := f.runAll(ctx, tmpl, cmds, timeout)
-	if err != nil {
-		return orchestrator.VerifyResult{}, err
-	}
 	res.NotChecked = notChecked
-	return res, nil
+	return res, err
 }
 
 // prepare builds the request template every verify command shares: a fresh
@@ -147,10 +145,10 @@ func (f *Floor) runAll(ctx context.Context, tmpl executor.Request, cmds [][]stri
 		req := tmpl
 		req.Argv, req.Stdout, req.Stderr, req.Deadline = argv, tail, tail, deadline
 		res, err := checkResult(ctx, argv, f.Exec.Run(ctx, req))
-		if err != nil {
-			return orchestrator.VerifyResult{}, err
-		}
 		results = append(results, res)
+		if err != nil {
+			return orchestrator.VerifyResult{Commands: results, OutputTail: tail.String()}, err
+		}
 
 		if res.ExitCode != 0 || res.TimedOut {
 			out := tail.String()
@@ -172,26 +170,49 @@ func (f *Floor) runAll(ctx context.Context, tmpl executor.Request, cmds [][]stri
 	}, nil
 }
 
-// checkResult turns one command's [executor.Outcome] into a check result, or
-// into an error when the outcome says nothing about the code under test.
+// checkResult turns one command's [executor.Outcome] into a check result. It
+// also returns an error when the outcome says nothing about the code under
+// test; the result then still records what was attempted.
 func checkResult(ctx context.Context, argv []string, out executor.Outcome) (orchestrator.CommandResult, error) {
-	res := orchestrator.CommandResult{Argv: slices.Clone(argv), ExitCode: -1, DurationMS: out.Duration.Milliseconds()}
+	res := orchestrator.CommandResult{
+		Argv:       slices.Clone(argv),
+		ExitCode:   -1,
+		DurationMS: out.Duration.Milliseconds(),
+		Execution:  execution(out),
+	}
 	switch out.Phase {
 	case executor.Exited:
 		res.ExitCode = out.ExitCode
 		return res, nil
 	case executor.DeadlineExceeded:
 		if !out.Started {
-			return orchestrator.CommandResult{}, fmt.Errorf("verify command %q: %s: %w", argv[0], out.Reason, ErrCheckNotRun)
+			return res, fmt.Errorf("verify command %q: %s: %w", argv[0], out.Reason, ErrCheckNotRun)
 		}
 		res.TimedOut = true
 		return res, nil
 	case executor.Canceled:
 		if err := ctx.Err(); err != nil {
-			return orchestrator.CommandResult{}, err
+			return res, err
 		}
-		return orchestrator.CommandResult{}, context.Canceled
+		return res, context.Canceled
 	default:
-		return orchestrator.CommandResult{}, fmt.Errorf("verify command %q: %s: %w", argv[0], out.Reason, ErrCheckNotRun)
+		return res, fmt.Errorf("verify command %q: %s: %w", argv[0], out.Reason, ErrCheckNotRun)
 	}
+}
+
+// execution converts what the executor observed into the record the run
+// keeps. It copies no output and no environment.
+func execution(out executor.Outcome) *orchestrator.Execution {
+	x := &orchestrator.Execution{
+		Mode:       string(out.Mode),
+		Backend:    string(out.Backend),
+		Started:    out.Started,
+		Outcome:    orchestrator.ExecOutcome(out.Phase),
+		DurationMS: out.Duration.Milliseconds(),
+		Reason:     out.Reason,
+	}
+	if out.Phase == executor.Exited {
+		x.ExitCode = &out.ExitCode
+	}
+	return x
 }

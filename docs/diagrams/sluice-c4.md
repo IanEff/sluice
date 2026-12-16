@@ -103,7 +103,7 @@ flowchart TD
     O -->|Interpreted by the requesting adapter| E
 ```
 
-The CLI wires one `executor.Host` into both adapters. The engine consumes domain results, not process handles or host paths for executables. The run record does not yet carry the execution facts. See [execution and failure attribution](../evaluation.md#execution-and-failure-attribution-a1a3).
+The CLI wires one `executor.Host` into both adapters. The engine consumes domain results, not process handles or host paths for executables. Each adapter turns the executor's `Outcome` into an `orchestrator.Execution` for the run record. See [execution and failure attribution](../evaluation.md#execution-and-failure-attribution-a1a3).
 
 ## Package Ownership Ledger (current)
 
@@ -112,7 +112,7 @@ The CLI wires one `executor.Host` into both adapters. The engine consumes domain
 | `cmd/sluice` | Flag parsing (`reorderFlags`), `OnStep` terminal progress, `status` tables, `land`/`drop` lifecycle, exit codes `0`/`1`/`2` | Domain state branching, direct `git` calls, or raw subprocess management | Wired |
 | `internal/config` | `sluice.toml` lookup (`-config` → `<repo>/sluice.toml` → `<git-common-dir>/sluice/sluice.toml`) and strict TOML decoding | Unknown TOML keys (`meta.Undecoded()`), leaking `BurntSushi/toml` outside `internal/config` | Wired |
 | `internal/orchestrator` | `Config`/`Task` validation, `FileMask` glob matching (`**`), steering prompt assembly, fail-closed `ParseReviewVerdict`, 8-status `Run` & `Engine.Step` | Third-party imports, `os/exec`, filesystem writes, unpinned models (`*-latest`, `opus`, `pro`, `""`), same-vendor review (unless `allow_same_vendor = true`) | Wired |
-| `internal/store` | Persisting `<git-common-dir>/sluice/runs/<id>/run.json` (`SchemaVersion: 1`) sorted by `CreatedAt` | In-place overwrites (always `CreateTemp` + `Close` + `Rename`), unknown JSON fields, path-separator IDs | Wired |
+| `internal/store` | Persisting `<git-common-dir>/sluice/runs/<id>/run.json` (reads schema 1 and 2, writes 2) sorted by `CreatedAt` | In-place overwrites (always `CreateTemp` + `Close` + `Rename`), unknown JSON fields, path-separator IDs | Wired |
 | `internal/verify` | Sequential execution of `Config.Verify` commands in `WorktreeDir` under a shared deadline and `16384`-byte `tailBuffer` | Shell interpolation (`sh -c`), counting a command that never started as a red check, spending model tokens | Wired |
 | `internal/workspace` | Linked worktrees (`sluice/<id>`), NUL-delimited `git status --porcelain=v1 -z -uall` mask checks, `--no-verify` checkpoint commits, `os.OpenRoot` citation checks | Trimming leading porcelain status spaces, running untrusted repo git hooks, symlink/parent traversal out of `worktreeDir` | Wired |
 | `internal/agent` | Routing `TurnSpec.Pin.Vendor` to `FakeCLI` or `LiveCLI`; per-vendor argv, env scrubbing, turn sandbox policy, and login staging | Unregistered vendor names, silent timeouts, bypass flags on an unconfined turn, keyring-only logins | Wired |

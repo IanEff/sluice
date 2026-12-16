@@ -258,7 +258,7 @@ func TestStoreSchema1Lifecycle_Success(t *testing.T) {
 		}
 	})
 
-	t.Run("Save after Load when the record carries require_kernel_sandbox rewrites it in the current shape", func(t *testing.T) {
+	t.Run("Save after Load when the record carries require_kernel_sandbox rewrites it in the current shape and version", func(t *testing.T) {
 		root := t.TempDir()
 		path := seedFixture(t, root, "v1-legacy-require-true.json", "legacy-required")
 		s := store.New(root)
@@ -282,7 +282,9 @@ func TestStoreSchema1Lifecycle_Success(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load(after save) unexpected err: %v", err)
 		}
-		if diff := cmp.Diff(loaded, reloaded); diff != "" {
+		want := loaded
+		want.SchemaVersion = orchestrator.CurrentSchemaVersion
+		if diff := cmp.Diff(want, reloaded); diff != "" {
 			t.Errorf("Load(after save) mismatch (-want +got):\n%s", diff)
 		}
 	})

@@ -340,7 +340,8 @@ func (w *stubWorkspace) Remove(_ context.Context, _ string, _ bool, _ string) er
 
 type stubVerifier struct {
 	results []orchestrator.VerifyResult
-	// errs, indexed by call, are returned instead of a result when non-nil.
+	// errs, indexed by call, are returned when non-nil, together with the
+	// result at the same index as the partial floor.
 	errs  []error
 	calls int
 	specs []orchestrator.VerifySpec
@@ -349,7 +350,11 @@ type stubVerifier struct {
 func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
 	v.specs = append(v.specs, spec)
 	if i := len(v.specs) - 1; i < len(v.errs) && v.errs[i] != nil {
-		return orchestrator.VerifyResult{}, v.errs[i]
+		var partial orchestrator.VerifyResult
+		if i < len(v.results) {
+			partial = v.results[i]
+		}
+		return partial, v.errs[i]
 	}
 	if v.calls >= len(v.results) {
 		return orchestrator.VerifyResult{Green: true}, nil
@@ -363,9 +368,15 @@ type stubAgents struct {
 	reviewOutputs []string
 	reviewCalls   int
 	// writerErrs, indexed by writer call, are returned when non-nil.
-	writerErrs  []error
-	writerCalls int
-	specs       []orchestrator.TurnSpec
+	writerErrs []error
+	// writerOutputs, indexed by writer call, replace the default success.
+	writerOutputs []orchestrator.TurnOutput
+	writerCalls   int
+	// reviewErr, when non-nil, is returned for every reviewer call along with
+	// reviewExec.
+	reviewErr  error
+	reviewExec *orchestrator.Execution
+	specs      []orchestrator.TurnSpec
 }
 
 func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
@@ -376,7 +387,14 @@ func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orch
 		if i < len(a.writerErrs) && a.writerErrs[i] != nil {
 			return orchestrator.TurnOutput{}, a.writerErrs[i]
 		}
+		if i < len(a.writerOutputs) {
+			return a.writerOutputs[i], nil
+		}
 		return orchestrator.TurnOutput{ExitCode: 0, DurationMS: 10}, nil
+	}
+	if a.reviewErr != nil {
+		a.reviewCalls++
+		return orchestrator.TurnOutput{Execution: a.reviewExec}, a.reviewErr
 	}
 	var out string
 	if a.reviewCalls < len(a.reviewOutputs) {

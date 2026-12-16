@@ -39,6 +39,10 @@ type TurnOutput struct {
 	ExitCode   int
 	DurationMS int64
 	NotChecked []string
+	// Execution describes the process the adapter started. A [VendorCLI]
+	// returns it alongside a non-nil error too, and leaves it nil only when
+	// it refused before starting anything.
+	Execution *Execution
 }
 
 type RunStore interface {
@@ -68,7 +72,9 @@ type VerifySpec struct {
 	RequireKernelSandbox bool
 }
 
-// Verifier runs the deterministic verify floor over a worktree.
+// Verifier runs the deterministic verify floor over a worktree. When RunFloor
+// fails after attempting a command, its result still lists every command
+// attempted, the failing one last with its [Execution].
 type Verifier interface {
 	RunFloor(ctx context.Context, spec VerifySpec) (VerifyResult, error)
 }

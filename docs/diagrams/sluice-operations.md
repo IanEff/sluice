@@ -163,7 +163,7 @@ flowchart LR
         refs["refs/heads/sluice/{id}<br/>checkpoint commits:<br/>sluice({id}): attempt 1..N"]
 
         subgraph sdir["sluice/"]
-            runs["runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>SchemaVersion 1, Attempts[], NotChecked[]"]
+            runs["runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>schema 2: Attempts[] with Execution per turn and check,<br/>HaltCategory, NotChecked[]"]
             wt["worktrees/{id}/<br/>isolated linked git worktree<br/>removed on sluice land / drop"]
         end
     end

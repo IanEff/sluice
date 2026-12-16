@@ -32,7 +32,7 @@ func writeScript(t *testing.T, body string) string {
 func TestRouterInvoke_Success(t *testing.T) {
 	t.Parallel()
 
-	ignoreDuration := cmpopts.IgnoreFields(orchestrator.TurnOutput{}, "DurationMS")
+	ignoreDuration := cmpopts.IgnoreFields(orchestrator.TurnOutput{}, "DurationMS", "Execution.DurationMS")
 
 	t.Run("Invoke when fake script runs in worktree passes stdin prompt and SLUICE env vars", func(t *testing.T) {
 		t.Parallel()
@@ -57,10 +57,12 @@ printf 'warn-line' >&2
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
 
+		exitZero := 0
 		want := orchestrator.TurnOutput{
-			Stdout:   "role=writer attempt=2 model=fake-v1\n",
-			Stderr:   "warn-line",
-			ExitCode: 0,
+			Stdout:    "role=writer attempt=2 model=fake-v1\n",
+			Stderr:    "warn-line",
+			ExitCode:  0,
+			Execution: &orchestrator.Execution{Mode: "unconfined", Started: true, Outcome: orchestrator.ExecExited, ExitCode: &exitZero},
 		}
 		if diff := cmp.Diff(want, got, ignoreDuration); diff != "" {
 			t.Errorf("Invoke() mismatch (-want +got):\n%s", diff)

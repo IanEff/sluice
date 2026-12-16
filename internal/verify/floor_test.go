@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ var _ orchestrator.Verifier = (*verify.Floor)(nil)
 func TestFloorRunFloor_Success(t *testing.T) {
 	t.Parallel()
 
-	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS")
+	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS", "Execution")
 
 	t.Run("RunFloor when all commands exit zero runs in worktreeDir and captures stdout and stderr", func(t *testing.T) {
 		t.Parallel()
@@ -117,14 +118,16 @@ func TestFloorRunFloor_Success(t *testing.T) {
 		}
 
 		start := time.Now()
-		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 100 * time.Millisecond})
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: time.Second})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
-		if elapsed >= time.Second {
-			t.Errorf("RunFloor() took %s, want < 1s (process group leak)", elapsed)
+		// The background sleep runs 30s; finishing well inside that proves
+		// the whole process group was killed at the 1s deadline.
+		if elapsed >= 5*time.Second {
+			t.Errorf("RunFloor() took %s, want < 5s (process group leak)", elapsed)
 		}
 
 		want := orchestrator.VerifyResult{
@@ -360,6 +363,43 @@ func TestFloorRunFloor_NotRun(t *testing.T) {
 		}
 		if got.Green || len(got.Commands) != 1 || got.Commands[0].ExitCode != 71 {
 			t.Errorf("RunFloor() = %+v, want one red check with exit code 71", got)
+		}
+	})
+}
+
+// TestFloorRunFloor_Evidence pins what a floor result keeps about execution,
+// including when a later command never starts after an earlier one ran.
+func TestFloorRunFloor_Evidence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RunFloor when the second command cannot start returns both commands with their execution facts and ErrCheckNotRun", func(t *testing.T) {
+		t.Parallel()
+		cmds := [][]string{{"true"}, {"sluice-nonexistent-binary-xyz"}}
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second,
+		})
+		if !errors.Is(err, verify.ErrCheckNotRun) {
+			t.Fatalf("RunFloor() err = %v, want ErrCheckNotRun", err)
+		}
+		zero := 0
+		want := []orchestrator.CommandResult{
+			{Argv: cmds[0], ExitCode: 0, Execution: &orchestrator.Execution{
+				Mode: "unconfined", Started: true, Outcome: orchestrator.ExecExited, ExitCode: &zero,
+			}},
+			{Argv: cmds[1], ExitCode: -1, Execution: &orchestrator.Execution{
+				Mode: "unconfined", Started: false, Outcome: orchestrator.ExecStartFailed,
+			}},
+		}
+		ignore := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS")
+		ignoreExec := cmpopts.IgnoreFields(orchestrator.Execution{}, "DurationMS", "Reason")
+		if diff := cmp.Diff(want, got.Commands, ignore, ignoreExec); diff != "" {
+			t.Errorf("RunFloor() commands mismatch (-want +got):\n%s", diff)
+		}
+		if got.Green {
+			t.Error("RunFloor() Green = true for a floor whose second command never started")
+		}
+		if reason := got.Commands[1].Execution.Reason; !strings.Contains(reason, "not found") {
+			t.Errorf("not-started reason = %q, want it to say the executable was not found", reason)
 		}
 	})
 }

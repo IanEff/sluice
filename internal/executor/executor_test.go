@@ -120,7 +120,7 @@ func TestHostRun_CommandRan(t *testing.T) {
 		},
 		"Run confined through a working backend reports the command's own exit code 71": {
 			sb: fakeWrapper(t, passThrough), mode: executor.Confined, argv: []string{"sh", "-c", "exit 71"},
-			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 71},
+			want: executor.Outcome{Mode: executor.Confined, Backend: sandbox.BackendSeatbelt, Phase: executor.Exited, Started: true, ExitCode: 71},
 		},
 	}
 	for name, tc := range tests {
@@ -343,6 +343,7 @@ func TestHostRun_KernelSandbox(t *testing.T) {
 				Mode: executor.Confined, Argv: tc.argv, Dir: dir, Env: []string{hostPath},
 				Policy: sandbox.Policy{WritablePaths: []string{dir}},
 			})
+			tc.want.Backend = sb.Backend()
 			if diff := cmp.Diff(tc.want, got, ignoreTiming); diff != "" {
 				t.Errorf("Run() mismatch (-want +got):\n%s", diff)
 			}

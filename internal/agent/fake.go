@@ -101,25 +101,42 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, req ex
 	req.Stdout, req.Stderr = &stdout, &stderr
 
 	out := x.Run(ctx, req)
+	facts := orchestrator.TurnOutput{Execution: execution(out)}
 	switch out.Phase {
 	case executor.Exited:
-		return orchestrator.TurnOutput{
-			Stdout:     stdout.String(),
-			Stderr:     stderr.String(),
-			ExitCode:   out.ExitCode,
-			DurationMS: out.Duration.Milliseconds(),
-		}, nil
+		facts.Stdout = stdout.String()
+		facts.Stderr = stderr.String()
+		facts.ExitCode = out.ExitCode
+		facts.DurationMS = out.Duration.Milliseconds()
+		return facts, nil
 	case executor.Canceled:
 		if err := ctx.Err(); err != nil {
-			return orchestrator.TurnOutput{}, err
+			return facts, err
 		}
-		return orchestrator.TurnOutput{}, context.Canceled
+		return facts, context.Canceled
 	case executor.DeadlineExceeded:
 		if !out.Started {
-			return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
+			return facts, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 		}
-		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn ran past %s: %w: %w", spec.Pin.Vendor, spec.Timeout, orchestrator.ErrTurnTimedOut, context.DeadlineExceeded)
+		return facts, fmt.Errorf("%s turn ran past %s: %w: %w", spec.Pin.Vendor, spec.Timeout, orchestrator.ErrTurnTimedOut, context.DeadlineExceeded)
 	default:
-		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
+		return facts, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 	}
+}
+
+// execution converts what the executor observed into the record the run
+// keeps. It copies no output and no environment.
+func execution(out executor.Outcome) *orchestrator.Execution {
+	x := &orchestrator.Execution{
+		Mode:       string(out.Mode),
+		Backend:    string(out.Backend),
+		Started:    out.Started,
+		Outcome:    orchestrator.ExecOutcome(out.Phase),
+		DurationMS: out.Duration.Milliseconds(),
+		Reason:     out.Reason,
+	}
+	if out.Phase == executor.Exited {
+		x.ExitCode = &out.ExitCode
+	}
+	return x
 }
