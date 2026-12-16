@@ -54,6 +54,9 @@ func BuildWriterPrompt(task Task, mask FileMask, docs []SteeringDoc, attempt int
 
 	if attempt > 1 && prev != nil {
 		fmt.Fprintf(&b, "\n=== REPAIR REQUIRED (ATTEMPT %d) ===\n", attempt)
+		if prev.WriterTimedOut {
+			b.WriteString("The previous attempt ran out of time and its edits were discarded. Make a smaller change.\n")
+		}
 		if prev.Verify != nil && !prev.Verify.Green {
 			fmt.Fprintf(&b, "Verify failed:\n\n%s\n", strings.TrimSpace(prev.Verify.OutputTail))
 		}

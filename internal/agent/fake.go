@@ -118,7 +118,7 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, req ex
 		if !out.Started {
 			return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 		}
-		return orchestrator.TurnOutput{}, fmt.Errorf("agent turn timed out after %s: %w", spec.Timeout, context.DeadlineExceeded)
+		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn ran past %s: %w: %w", spec.Pin.Vendor, spec.Timeout, orchestrator.ErrTurnTimedOut, context.DeadlineExceeded)
 	default:
 		return orchestrator.TurnOutput{}, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 	}

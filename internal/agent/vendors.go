@@ -43,8 +43,9 @@ type LiveCLI struct {
 // are returned in [orchestrator.TurnOutput.ExitCode] with a nil error.
 // Missing credentials and a required but unavailable sandbox fail with
 // [orchestrator.ErrInvalidConfig] before launch; a turn that never started
-// fails with [ErrTurnNotStarted]; cancellation and timeout return a wrapped
-// context error.
+// fails with [ErrTurnNotStarted]; a turn that started and ran past
+// spec.Timeout fails with [orchestrator.ErrTurnTimedOut]; cancellation returns
+// the context's error.
 func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.TurnOutput{}, err

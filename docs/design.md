@@ -51,10 +51,11 @@ stateDiagram-v2
     [*] --> queued
     queued --> writing : provision worktree + backpressure OK
     writing --> verifying : FileMask OK + checkpoint commit
-    writing --> halted : FileMask violation or CLI error
+    writing --> writing : writer timed out (attempt < max_attempts)
+    writing --> halted : FileMask violation, no change, timeout at cap, or CLI error
     verifying --> reviewing : all verify commands exit 0
-    verifying --> writing : non-zero exit (attempt < max_attempts)
-    verifying --> halted : non-zero exit (attempt == max_attempts)
+    verifying --> writing : check failed or timed out after starting (attempt < max_attempts)
+    verifying --> halted : same at max_attempts, or a check that never started
     reviewing --> needs_human : approve (0 kept blocking findings)
     reviewing --> writing : revise (attempt < max_attempts)
     reviewing --> halted : revise at cap OR crash/no verdict (fail-closed)
@@ -95,8 +96,8 @@ sluice help   [<command>]
 | Exit | Meaning | When |
 |---|---|---|
 | `0` | Success | `run` or `resume` reached `needs_human`; `status`, `land`, `drop`, or `help` succeeded |
-| `1` | Code or policy veto | `verify` or review still failing at `max_attempts`, empty writer diff, or `FileMask` violation |
-| `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, reviewer crash, timeout, or malformed JSON |
+| `1` | Code or policy veto | `verify` or review still failing at `max_attempts`, writer still timing out at `max_attempts`, a writer turn that changed nothing, or `FileMask` violation |
+| `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, a verify command or agent CLI that never started, reviewer crash, timeout, or malformed JSON |
 
 Keeping `1` and `2` apart is deliberate: a veto is a code or policy judgment; a refusal means the harness could not judge. A check that never started is a refusal: every command goes through the trampoline in `internal/executor` (§7), so a sandbox wrapper's own exit status is never read as the check's. The run record does not yet say which of the two happened; see [execution outcomes](evaluation.md#execution-and-failure-attribution-a1a3).
 
@@ -228,7 +229,7 @@ The [evaluation contract](evaluation.md) is the acceptance plan. These changes a
 
 1. **Attribute outcomes.** The shared executor is wired (§5, §7). The run record still drops failure causes and execution facts on error.
 2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
-3. **Recover deliberately.** Reconcile effects with durable state, reject empty repairs relative to the starting checkpoint, and distinguish resume from authorization to spend more.
+3. **Recover deliberately.** Reconcile effects with durable state and distinguish resume from authorization to spend more. A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
 5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Retain sanitized per-attempt transcripts separately; today stdout and stderr are buffered but not archived.
 

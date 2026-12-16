@@ -76,10 +76,14 @@ type ReviewResult struct {
 // AttemptRecord captures the checkpoint and verification outcomes of one
 // write-verify-review cycle inside a [Run].
 type AttemptRecord struct {
-	Number         int           `json:"number"`
-	CommitSHA      string        `json:"commit_sha,omitempty"`
-	ChangedFiles   []string      `json:"changed_files,omitempty"`
-	MaskViolations []string      `json:"mask_violations,omitempty"`
+	Number         int      `json:"number"`
+	CommitSHA      string   `json:"commit_sha,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	MaskViolations []string `json:"mask_violations,omitempty"`
+	// WriterTimedOut is true when the writer started and was killed at
+	// [Config.TurnTimeoutSec]. Its partial edits were discarded and the
+	// attempt has no checkpoint.
+	WriterTimedOut bool          `json:"writer_timed_out,omitempty"`
 	Verify         *VerifyResult `json:"verify,omitempty"`
 	Review         *ReviewResult `json:"review,omitempty"`
 }

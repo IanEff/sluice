@@ -23,13 +23,14 @@ stateDiagram-v2
     queued --> halted_infra : git worktree provision error (LastStage = queued)
 
     writing --> verifying : Writer exits 0 + FinalizeTurn FileMask OK +<br/>non-empty checkpoint commit sluice({id}) attempt N
-    writing --> halted_code : Writer touched denied path (git reset --hard + clean -fd)<br/>OR produced empty diff (newSHA == BaseSHA)
-    writing --> halted_infra : Writer subprocess error / non-zero exit / timeout<br/>(LastStage = writing)
+    writing --> halted_code : Writer touched denied path (git reset --hard + clean -fd)<br/>OR produced no change since the turn's starting checkpoint<br/>OR timed out at Attempt == MaxAttempts
+    writing --> writing : Writer timed out after starting AND Attempt < MaxAttempts<br/>(edits discarded, Attempt++)
+    writing --> halted_infra : Writer never started / non-zero exit / subprocess error<br/>(LastStage = writing)
 
     verifying --> reviewing : All Config.Verify commands exit 0
-    verifying --> writing : Command failed or timed out AND Attempt < MaxAttempts<br/>(Attempt++, 0 reviewer tokens spent)
+    verifying --> writing : Command ran and failed, or ran past the deadline,<br/>AND Attempt < MaxAttempts (Attempt++, 0 reviewer tokens spent)
     verifying --> halted_code : Command failed at Attempt == MaxAttempts
-    verifying --> halted_infra : Verify binary missing / exec error (LastStage = verifying)
+    verifying --> halted_infra : A command never started: sandbox setup failed,<br/>binary missing inside the sandbox (LastStage = verifying)
 
     reviewing --> needs_human : Verdict == approve AND 0 kept blocking findings<br/>(occupies 1 backpressure slot, Exit 0)
     reviewing --> writing : Verdict == revise with >=1 kept blocking finding<br/>AND Attempt < MaxAttempts (Attempt++)

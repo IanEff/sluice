@@ -39,7 +39,9 @@ These are decisions, not proposed names for persisted states. Infrastructure fai
 | Executor | Prepare workspace view, executable, environment and scratch; start and supervise the intended command; capture output, cancel, clean up and report what ran. |
 | Pure engine | Decide whether the result warrants repair, review, refusal or human attention. No backend or subprocess knowledge. |
 
-The outcome must distinguish setup failure, command-start failure, completed pass or failure, deadline expiry and caller cancellation. A wrapper exit code alone cannot establish that the check ran. Unknown origin is infrastructure failure (exit `2`). Keep timeout distinct from a completed red check and cancellation distinct from either. Record the timeout policy explicitly before allowing it to consume a repair attempt.
+The outcome must distinguish setup failure, command-start failure, completed pass or failure, deadline expiry and caller cancellation. A wrapper exit code alone cannot establish that the check ran. Unknown origin is infrastructure failure (exit `2`). Keep timeout distinct from a completed red check and cancellation distinct from either.
+
+**Timeout policy.** A verify check or writer turn that started and then ran past its deadline spends a repair attempt; at `max_attempts` it halts as code (exit `1`). The writer's partial edits are discarded and the next prompt says it ran out of time. A deadline reached before the command started is infrastructure failure. A reviewer timeout halts as infrastructure failure.
 
 **Regression:** use the same nonzero exit for a wrapper that fails before launching the check and for a check that runs and fails. The first halts at verification with `HaltInfra`, unchanged checkpoint and attempt, no reviewer or further writer. The second permits repair and ends in exit `1` at the cap. Exercise cancellation, deadline, output bounds and cleanup through both scripted and real process tests.
 
@@ -115,7 +117,7 @@ Inject interruptions before and after effects and on failed saves. Restart with 
 | Policy violation or no change | Stop. Ordinary resume is not authorization for another writer turn. |
 | Budget exhausted | Require recorded operator authorization for additional work; never reset the budget implicitly. |
 
-Compare each writer result with that turn's starting `HeadSHA`, not always `BaseSHA`. Test a successful first edit followed by an empty repair: preserve attempt 1, stop without redundant verification or review. Exercise each decision through CLI and store reload.
+Each writer result is compared with that turn's starting `HeadSHA`, so a first edit followed by an empty repair keeps attempt 1 and stops without verifying or reviewing again. Exercise the remaining decisions through CLI and store reload.
 
 ## Hard review capacity (B4, before parallel dispatch)
 

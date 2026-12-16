@@ -283,8 +283,12 @@ func (m *memStore) List(_ context.Context) ([]orchestrator.Run, error) {
 }
 
 type stubWorkspace struct {
-	files        fstest.MapFS
-	commits      int
+	files   fstest.MapFS
+	commits int
+	// noChange lists writer turns (1-based, counting every writer
+	// FinalizeTurn) that leave the worktree as they found it.
+	noChange     map[int]bool
+	writerTurns  int
 	violations   map[int][]string
 	keptFindings [][]orchestrator.Finding
 	verifyCalls  int
@@ -304,6 +308,13 @@ func (w *stubWorkspace) ResetTo(_ context.Context, _, _ string) error {
 
 func (w *stubWorkspace) FinalizeTurn(_ context.Context, _ string, _ orchestrator.FileMask, commitMsg string) (string, []string, []string, error) {
 	if commitMsg == "" {
+		return fmt.Sprintf("commit-%d", w.commits), nil, nil, nil
+	}
+	w.writerTurns++
+	if w.noChange[w.writerTurns] {
+		if w.commits == 0 {
+			return "base-sha", nil, nil, nil
+		}
 		return fmt.Sprintf("commit-%d", w.commits), nil, nil, nil
 	}
 	next := w.commits + 1
@@ -329,12 +340,17 @@ func (w *stubWorkspace) Remove(_ context.Context, _ string, _ bool, _ string) er
 
 type stubVerifier struct {
 	results []orchestrator.VerifyResult
-	calls   int
-	specs   []orchestrator.VerifySpec
+	// errs, indexed by call, are returned instead of a result when non-nil.
+	errs  []error
+	calls int
+	specs []orchestrator.VerifySpec
 }
 
 func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
 	v.specs = append(v.specs, spec)
+	if i := len(v.specs) - 1; i < len(v.errs) && v.errs[i] != nil {
+		return orchestrator.VerifyResult{}, v.errs[i]
+	}
 	if v.calls >= len(v.results) {
 		return orchestrator.VerifyResult{Green: true}, nil
 	}
@@ -346,12 +362,20 @@ func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec)
 type stubAgents struct {
 	reviewOutputs []string
 	reviewCalls   int
-	specs         []orchestrator.TurnSpec
+	// writerErrs, indexed by writer call, are returned when non-nil.
+	writerErrs  []error
+	writerCalls int
+	specs       []orchestrator.TurnSpec
 }
 
 func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
 	a.specs = append(a.specs, spec)
 	if spec.Role == orchestrator.RoleWriter {
+		i := a.writerCalls
+		a.writerCalls++
+		if i < len(a.writerErrs) && a.writerErrs[i] != nil {
+			return orchestrator.TurnOutput{}, a.writerErrs[i]
+		}
 		return orchestrator.TurnOutput{ExitCode: 0, DurationMS: 10}, nil
 	}
 	var out string

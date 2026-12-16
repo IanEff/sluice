@@ -171,7 +171,8 @@ func halt(r *Run, stage RunStatus, kind HaltKind, reason string) error {
 }
 
 func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
-	if err := e.Workspace.ResetTo(ctx, r.WorktreeDir, r.HeadSHA); err != nil {
+	startSHA := r.HeadSHA
+	if err := e.Workspace.ResetTo(ctx, r.WorktreeDir, startSHA); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -205,6 +206,10 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(err, ErrTurnTimedOut) {
+			upsertAttempt(r, AttemptRecord{Number: r.Attempt, WriterTimedOut: true})
+			return spendAttempt(r, StatusWriting, "writer timed out after max_attempts")
+		}
 		return halt(r, StatusWriting, HaltInfra, err.Error())
 	}
 
@@ -226,7 +231,7 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		upsertAttempt(r, AttemptRecord{Number: r.Attempt, MaskViolations: violations})
 		return halt(r, StatusWriting, HaltCode, "writer violated FileMask")
 	}
-	if newSHA == r.BaseSHA {
+	if newSHA == startSHA {
 		return halt(r, StatusWriting, HaltCode, "writer produced no changes")
 	}
 
@@ -296,12 +301,18 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		r.Status = StatusReviewing
 		return nil
 	}
+	return spendAttempt(r, StatusVerifying, "verification floor failed after max_attempts")
+}
+
+// spendAttempt sends r back to the writer for another attempt, or halts it at
+// stage as [HaltCode] with reason once [Config.MaxAttempts] is used up.
+func spendAttempt(r *Run, stage RunStatus, reason string) error {
 	if r.Attempt < r.Config.MaxAttempts {
 		r.Attempt++
 		r.Status = StatusWriting
 		return nil
 	}
-	return halt(r, StatusVerifying, HaltCode, "verification floor failed after max_attempts")
+	return halt(r, stage, HaltCode, reason)
 }
 
 func currentAttempt(r *Run) *AttemptRecord {
@@ -392,12 +403,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		r.Status = StatusNeedsHuman
 		return nil
 	}
-	if r.Attempt < r.Config.MaxAttempts {
-		r.Attempt++
-		r.Status = StatusWriting
-		return nil
-	}
-	return halt(r, StatusReviewing, HaltCode, "reviewer vetoed after max_attempts")
+	return spendAttempt(r, StatusReviewing, "reviewer vetoed after max_attempts")
 }
 
 // PrepareResume resets a halted [Run] back to the stage where it stopped so

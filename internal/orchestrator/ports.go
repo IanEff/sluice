@@ -2,9 +2,16 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"time"
 )
+
+// ErrTurnTimedOut is wrapped by a [VendorCLI] error when the turn started and
+// was killed at [TurnSpec.Timeout]. The engine spends a repair attempt on a
+// writer that times out; any other Invoke error halts the run as
+// [HaltInfra].
+var ErrTurnTimedOut = errors.New("agent turn timed out")
 
 type TurnRole string
 

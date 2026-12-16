@@ -490,9 +490,12 @@ func printStep(w io.Writer, r orchestrator.Run) {
 		detail := fmt.Sprintf("branch %s", r.Branch)
 		if r.Attempt > 1 && len(r.Attempts) > 0 {
 			prev := r.Attempts[len(r.Attempts)-1]
-			if prev.Review != nil {
+			switch {
+			case prev.WriterTimedOut:
+				detail = "writer timed out -> retrying writer"
+			case prev.Review != nil:
 				detail = "reviewer requested revision"
-			} else {
+			default:
 				detail = "verify failed -> retrying writer"
 			}
 		}
