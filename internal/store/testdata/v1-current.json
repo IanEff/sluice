@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "current-unsandboxed",
+  "created_at": "2026-12-16T08:00:00Z",
+  "updated_at": "2026-12-16T08:00:00Z",
+  "status": "queued",
+  "config": {
+    "base_branch": "main",
+    "verify": [["go", "test", "./..."]],
+    "writer": {"vendor": "fake", "model": "fake-1"},
+    "reviewer": {"vendor": "fake", "model": "fake-1"},
+    "allow_same_vendor": true,
+    "allow_unsandboxed": true,
+    "steering_files": ["AGENTS.md"],
+    "protected_paths": [".git/**"],
+    "max_attempts": 3,
+    "max_needs_human": 1,
+    "turn_timeout_sec": 120
+  },
+  "task": {
+    "id": "current-unsandboxed",
+    "goal": "Rename Add to Sum.",
+    "allowed_paths": ["**"]
+  },
+  "branch": "",
+  "worktree_dir": "",
+  "base_sha": "",
+  "head_sha": "",
+  "attempt": 0,
+  "attempts": null,
+  "not_checked": []
+}

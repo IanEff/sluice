@@ -71,7 +71,7 @@ func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, erro
 
 	now := e.now()
 	run := Run{
-		SchemaVersion: 1,
+		SchemaVersion: CurrentSchemaVersion,
 		ID:            task.ID,
 		CreatedAt:     now,
 		UpdatedAt:     now,

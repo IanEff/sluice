@@ -84,10 +84,17 @@ type AttemptRecord struct {
 	Review         *ReviewResult `json:"review,omitempty"`
 }
 
+// CurrentSchemaVersion is the [Run.SchemaVersion] every newly written run.json
+// carries. Readers dispatch on it, so a change to the persisted shape that an
+// older reader would misread or reject must raise it.
+const CurrentSchemaVersion = 1
+
 // Run is the canonical persisted state of one orchestrated task, written
 // atomically to run.json after every state transition.
 type Run struct {
-	SchemaVersion int             `json:"schema_version"` // 1
+	// SchemaVersion names the persisted shape of this record; new runs get
+	// [CurrentSchemaVersion].
+	SchemaVersion int             `json:"schema_version"`
 	ID            string          `json:"id"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
