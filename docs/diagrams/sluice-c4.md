@@ -98,7 +98,7 @@ flowchart TD
     A -->|Role and vendor requirements| X[Shared executor]
     V -->|Command and deadline| X
     X --> S[Backend policy and scratch]
-    X --> P[Process supervision and cleanup]
+    X --> P[Process group, killed on deadline or cancel]
     X --> O[Execution facts and failure origin]
     O -->|Interpreted by the requesting adapter| E
 ```

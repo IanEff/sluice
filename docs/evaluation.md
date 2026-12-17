@@ -66,9 +66,9 @@ This is the evidence reported for the current branch, not a promise of parity. A
 
 | Configuration | Evidence available | Still needed |
 |---|---|---|
-| macOS Seatbelt | Host kernel tests, a confined demo floor, and the executor trampoline under real `sandbox-exec` (`TestHostRun_KernelSandbox`) | Full live cross-vendor repair cycle |
+| macOS Seatbelt | Host kernel tests (run locally; CI is Ubuntu only), a confined demo floor, and the executor trampoline under real `sandbox-exec` (`TestHostRun_KernelSandbox`) | Full live cross-vendor repair cycle |
 | Linux bubblewrap | Argument construction tests; executor tests through a scripted wrapper, not `bwrap` | Required-backend CI, the trampoline's status descriptor under real `bwrap`, and a live run |
-| Failure attribution | Executor, verify, engine and CLI tests: a wrapper exiting before the trampoline reports halts as infra, the same exit code from a check that ran is repaired | Live evidence on Linux |
+| Failure attribution | Executor, verify and engine tests: a wrapper exiting before the trampoline reports halts as infra, the same exit code from a check that ran is repaired. The CLI test covers a missing executable, not a failing wrapper | Live evidence on Linux |
 | Codex writer on macOS | Live canary with CLI 0.178.0 | End-to-end task evidence |
 | Claude and agy writers | Adapter tests | Live turns by vendor and OS |
 | Codex, Claude and agy reviewers | Adapter wiring, scripted verdict tests | Live diff and unchanged-caller inspection by vendor and OS |
@@ -86,7 +86,7 @@ Test scoring offline with scripted verdicts. Report detections and misses agains
 
 ## Durable evidence and compatibility (A3, B1, C4)
 
-Schema 2 records a `HaltCategory` on every halt and an `Execution` (mode, backend, started or not, outcome, exit code, duration, sluice's reason) for every writer turn, reviewer turn and verify command, failed or not. A floor that fails partway keeps the commands that ran. `status <id>` prints all of it. What follows is the rest of the target.
+Schema 2 records a `HaltCategory` on every halt and an `Execution` (mode, backend, started or not, outcome, exit code, duration, sluice's reason) for every writer turn, reviewer turn and verify command, failed or not. Cancellation is the exception: a canceled run is not saved yet. A floor that fails partway keeps the commands that ran. `status <id>` prints all of it. What follows is the rest of the target.
 
 `status <id>` should explain the chain from goal and allowed scope through base and baseline, each starting and resulting SHA, changes, actual checks, reviewer identity, verdict, kept and dropped findings, unchecked work and stop reason. Label stale or missing evidence. Record execution mode, attempted versus started, elapsed time, known exit status and sanitized diagnostics even on failure. Preserve per-attempt detail alongside deduplicated run summaries. Keep bounded status separate from per-attempt transcripts; specify retention and sanitization before persisting output.
 

@@ -61,8 +61,8 @@ stateDiagram-v2
     reviewing --> halted : revise at cap OR crash/no verdict (fail-closed)
     needs_human --> landed : sluice land
     needs_human --> dropped : sluice drop
-    halted --> reviewing : sluice resume (after reviewer infra error)
-    halted --> writing : sluice resume (resets worktree to checkpoint)
+    halted --> reviewing : sluice resume (reviewer infra error)
+    halted --> writing : sluice resume (writer infra error, worktree reset)
 ```
 
 | State | Meaning | Ends `sluice run`? |
@@ -72,7 +72,7 @@ stateDiagram-v2
 | `verifying` | `Config.Verify` commands run in order, no shell, each in its own process group | No |
 | `reviewing` | Second vendor's CLI runs in a fresh context under `ReviewerMask` (read-only) | No |
 | `needs_human` | Floor green and review approved with zero kept blocking findings. Holds one backpressure slot | Yes, exit `0` |
-| `halted` | Retry budget spent, mask violation, or subprocess failure. `HaltKind` is `code` (exit `1`) or `infra` (exit `2`); `LastStage` says where `resume` restarts | Yes |
+| `halted` | Retry budget spent, mask violation, or subprocess failure. `HaltKind` is `code` (exit `1`) or `infra` (exit `2`); `LastStage` says where `resume` restarts an `infra` halt | Yes |
 | `landed` | Operator accepted it; slot freed, worktree removed, branch kept to merge | Historical |
 | `dropped` | Operator discarded it; slot freed, worktree and branch removed | Historical |
 
@@ -80,7 +80,7 @@ stateDiagram-v2
 
 **Backpressure.** Before creating a run, `Engine.StartNew` counts runs in `needs_human`. At `max_needs_human` (default `2`) it refuses with exit `2` and reports how many runs are awaiting review. This is the open-PR rule from `cyberwitchery`: throughput is tied to how fast a person reviews.
 
-**Resume.** `sluice resume` accepts only a `halted` run and restarts it at `LastStage` (`writing` if unset). A run left in `writing` because the process died mid-turn cannot be resumed yet. The design resets such a run to its last checkpoint, or to `BaseSHA` on attempt 1, and reruns the writer; that path is not wired (§9).
+**Resume.** `sluice resume` accepts only a run halted as `infra` and restarts it at `LastStage` (`writing` if unset). A `code` halt is refused, because resuming it would spend past the attempt budget or repeat a veto. Each resume first copies the halt and the current attempt into `prior_halts`. A run left in `writing` because the process died mid-turn cannot be resumed yet. The design resets such a run to its last checkpoint, or to `BaseSHA` on attempt 1, and reruns the writer; that path is not wired (§9).
 
 ## 4. CLI and exit contract
 
@@ -140,7 +140,7 @@ Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `intern
 
 1. **`Config` and `Task`.** `Config` (`sluice.toml`) holds repository defaults; `Config.WithDefaults` fills `base_branch = "main"`, `steering_files = ["AGENTS.md", "docs/rejected.md"]`, `protected_paths = [".git/**", ".github/**", "sluice.toml"]` (with `.git/**` always added back), `max_attempts = 2`, `max_needs_human = 2`, and `turn_timeout_sec = 600`. A `Task` is one unit of work: `id` (which becomes the branch name, so it must match `[a-z0-9][a-z0-9-_]{0,63}`), `goal`, and `allowed_paths` (default `["**"]`). `BuildWriterPrompt` assembles the steering prompt from the steering files, the mask, the goal, and the previous attempt's failing test output or kept review findings. The second default steering file is negative memory: approaches that were tried and failed, so the writer does not propose them again. A missing steering file is recorded in `NotChecked` and the run continues.
 2. **`FileMask`.** `Allow` and `Deny` lists of `/**`-aware globs; `Deny` wins; an empty `Allow` means read-only. Paths are normalized and anything absolute, containing `..` or a backslash, or touching `.git` is refused outright. Four presets: `WriterMask`, `ReviewerMask` (read-only across the repo), and two that nothing calls yet, `TestOnlyMask` and `ImplOnlyMask` (see §12).
-3. **`Run` and `RunStore`.** One JSON document per run with provenance (`Config`, `Task`, branch, `BaseSHA`, `HeadSHA`), status, `HaltKind`, `HaltCategory`, `LastStage`, the attempt counter, one `AttemptRecord` per write-verify-review cycle (writer and reviewer turns, checkpoint commit, changed files, mask violations, verify result, review result with kept and dropped findings), and `NotChecked`. Every turn and verify command carries an `Execution`: mode, sandbox backend, whether the command itself started, how it ended, the exit code if it exited, duration, and a reason sluice wrote. It never holds the process's output or environment, and a failed turn or floor keeps it too. Saves write schema 2. `store.Load` reads `schema_version` first and refuses any version it does not know with `ErrUnsupportedSchema`, naming the file. Schema-1 records written before `allow_unsandboxed` may carry `require_kernel_sandbox`; whether it is `true`, `false` or omitted, the loaded run requires the kernel sandbox, because the old default of running unconfined is not carried forward silently. `true` alongside `allow_unsandboxed` is rejected as contradictory, unknown fields stay rejected, and the next save drops the legacy field. `List` fails if any record is unreadable, since admission counts every run.
+3. **`Run` and `RunStore`.** One JSON document per run with provenance (`Config`, `Task`, branch, `BaseSHA`, `HeadSHA`), status, `HaltKind`, `HaltCategory`, `LastStage`, the attempt counter, one `AttemptRecord` per write-verify-review cycle (writer and reviewer turns, checkpoint commit, changed files, mask violations, verify result, review result with kept and dropped findings), and `NotChecked`. Every turn and verify command carries an `Execution`: mode, sandbox backend, whether the command itself started, how it ended, the exit code if it exited, duration, and a reason sluice wrote. It never holds the process's output or environment, and a failed turn or floor keeps it too. A canceled one is not saved yet (§9). Saves write schema 2. `store.Load` reads `schema_version` first and refuses any version it does not know with `ErrUnsupportedSchema`, naming the file. Schema-1 records written before `allow_unsandboxed` may carry `require_kernel_sandbox`; whether it is `true`, `false` or omitted, the loaded run requires the kernel sandbox, because the old default of running unconfined is not carried forward silently. `true` alongside `allow_unsandboxed` is rejected as contradictory, unknown fields stay rejected, and the next save drops the legacy field. `List` fails if any record is unreadable, since admission counts every run.
 4. **`VendorCLI` and `TurnSpec`.** One method, `Invoke(ctx, TurnSpec) (TurnOutput, error)`, for every vendor and both roles. A `TurnSpec` pairs the prompt with the turn's `FileMask`, which is what makes every later concurrency idea in Part II possible without changing the engine.
 5. **`Workspace`.** Worktrees at `<git-common-dir>/sluice/worktrees/<id>`. `FinalizeTurn` reads `git status --porcelain=v1 -z -uall`, reverts on violation, commits on success, and deletes gitignored leftovers in every case (see §7). `VerifyFindings` checks each reviewer finding's `path`, `line`, and `quote` against any file in the worktree, unchanged callers included, through `os.OpenRoot` so a path cannot escape; findings that fail are kept on the record with a `DropReason` (`missing_file`, `line_oob`, `quote_mismatch`) and never vote.
 6. **`Verifier`.** Runs each command through the executor under one deadline shared by all of them and keeps the last 16 KB of combined output for the next writer prompt. A nonzero exit, or a deadline reached after the command started, is a red check. A command that never started returns `verify.ErrCheckNotRun` and halts the run as `infra`.
@@ -183,7 +183,7 @@ The first cut lived in `internal/workspace`. It built vendor argv first, blind t
 | Footprint | One binary | One binary, three trust models | One binary | Container runtime plus a maintained toolchain image on every machine |
 | Intended coverage of invariant 7 | Fails | Partial | All live roles and checks | All live roles and checks |
 
-The outer sandbox won because it lets one binary apply a common execution policy across adapters. This table compares designs, not tested configurations; see the [support matrix](evaluation.md#evidence-of-support). `Wrap` only rewrites host arguments, so it is now private to `internal/executor`, which owns executable resolution and process supervision. Guest filesystems remain unaddressed (§13).
+The outer sandbox won because it lets one binary apply a common execution policy across adapters. This table compares designs, not tested configurations; see the [support matrix](evaluation.md#evidence-of-support). `Wrap` only rewrites host arguments, so `internal/executor` is now its only caller and owns executable resolution and process supervision. Guest filesystems remain unaddressed (§13).
 
 ### What was built
 
@@ -229,7 +229,7 @@ The [evaluation contract](evaluation.md) is the acceptance plan. These changes a
 
 1. **Keep transcripts.** Failure causes and execution facts are in the run record (§6). Agent stdout and stderr are still buffered and thrown away; per-attempt transcripts need a retention and sanitization rule first.
 2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
-3. **Recover deliberately.** Reconcile effects with durable state and distinguish resume from authorization to spend more. A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
+3. **Recover deliberately.** Reconcile effects with durable state and record an operator's authorization to spend more (today `resume` refuses those halts outright). A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
 5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Retain sanitized per-attempt transcripts separately; today stdout and stderr are buffered but not archived.
 

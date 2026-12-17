@@ -45,9 +45,6 @@ stateDiagram-v2
     halted_infra --> writing : sluice resume (LastStage == writing; ResetTo HeadSHA)
     halted_infra --> verifying : sluice resume (LastStage == verifying)
     halted_infra --> reviewing : sluice resume (LastStage == reviewing)
-    halted_code --> writing : resume at writing
-    halted_code --> verifying : resume at verifying
-    halted_code --> reviewing : resume at reviewing
 
     needs_human --> landed : sluice land {id}<br/>(removes worktree, keeps branch sluice/{id}, frees slot)
     needs_human --> dropped : sluice drop {id}<br/>(removes worktree + deletes branch sluice/{id}, frees slot)
@@ -72,7 +69,7 @@ sequenceDiagram
     participant Store as internal/store<br/>(run.json)
     participant WS as internal/workspace<br/>(git + os.OpenRoot)
     participant W as Writer CLI<br/>(WriterMask)
-    participant Floor as internal/verify<br/>(Setpgid Floor)
+    participant Floor as internal/verify<br/>(verify floor)
     participant R as Reviewer CLI<br/>(ReviewerMask)
 
     Op->>CLI: sluice run -task fix-add.toml
