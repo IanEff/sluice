@@ -152,8 +152,8 @@ func (h *Host) Backend() sandbox.Backend {
 }
 
 // Run starts req in its own process group, waits for it, and reports the
-// [Outcome]. It kills the whole group when req.Deadline passes or ctx is
-// canceled, and removes any sandbox profile it wrote on every path. Run
+// [Outcome]. It kills the whole group when req.Deadline passes, ctx is
+// canceled, or the command ends leaving processes behind, and removes any sandbox profile it wrote on every path. Run
 // reports every failure through the Outcome; it returns no error.
 func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	start := time.Now()
@@ -220,7 +220,7 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	cmd.ExtraFiles = []*os.File{statusW}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		err := killGroup(cmd.Process.Pid)
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
 		}
@@ -250,14 +250,23 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	started, startErr := parseStatus(status.Bytes())
 	out.Started = started
 	state := cmd.ProcessState
-	// A command that exited by itself beat the deadline, even if the deadline
-	// passed while its output pipes were still draining.
-	ranToExit := started && state != nil && state.Exited()
+	// A command that ended any way but sluice's SIGKILL beat the deadline,
+	// even if the deadline passed while its output pipes were still draining.
+	endedFirst := false
+	if started && state != nil {
+		ws, ok := state.Sys().(syscall.WaitStatus)
+		endedFirst = state.Exited() || (ok && ws.Signaled() && ws.Signal() != syscall.SIGKILL)
+	}
+	// Nothing the command left behind may keep touching the worktree. A
+	// process that left the group (setsid) is not reached.
+	if err := killGroup(cmd.Process.Pid); err != nil && !errors.Is(err, syscall.ESRCH) {
+		slog.Debug("kill leftover process group", "err", err)
+	}
 
 	switch {
 	case ctx.Err() != nil:
 		return finish(Canceled, "canceled by caller")
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded) && !ranToExit:
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded) && !endedFirst:
 		if started {
 			return finish(DeadlineExceeded, "deadline exceeded while the command ran")
 		}
@@ -281,6 +290,11 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 		}
 	}
 	return finish(SetupFailed, fmt.Sprintf("wait for command: %s", describeWait(waitErr)))
+}
+
+// killGroup sends SIGKILL to every process in the group led by pid.
+func killGroup(pid int) error {
+	return syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 // describeLauncher names the process sluice started directly, for reasons.

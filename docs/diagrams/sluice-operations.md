@@ -30,7 +30,7 @@ stateDiagram-v2
     verifying --> reviewing : All Config.Verify commands exit 0
     verifying --> writing : Command ran and failed, or ran past the deadline,<br/>AND Attempt < MaxAttempts (Attempt++, 0 reviewer tokens spent)
     verifying --> halted_code : Command failed at Attempt == MaxAttempts
-    verifying --> halted_infra : A command never started: sandbox setup failed,<br/>binary missing inside the sandbox (LastStage = verifying)
+    verifying --> halted_infra : A command could not start: sandbox setup failed,<br/>binary missing inside the sandbox (LastStage = verifying)
 
     reviewing --> needs_human : Verdict == approve AND 0 kept blocking findings<br/>(occupies 1 backpressure slot, Exit 0)
     reviewing --> writing : Verdict == revise with >=1 kept blocking finding<br/>AND Attempt < MaxAttempts (Attempt++)

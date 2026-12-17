@@ -86,7 +86,7 @@ type TurnRecord struct {
 // CommandResult records the exit status and timing of one verify command.
 type CommandResult struct {
 	Argv       []string `json:"argv"`
-	ExitCode   int      `json:"exit_code"` // -1 when the command did not exit on its own
+	ExitCode   int      `json:"exit_code"` // -1 when the command did not run to its own end
 	DurationMS int64    `json:"duration_ms"`
 	TimedOut   bool     `json:"timed_out,omitempty"`
 	// Execution is nil only in records written before schema 2.

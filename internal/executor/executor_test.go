@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -202,6 +203,9 @@ func TestHostRun_EndedAfterStart(t *testing.T) {
 		"Run when the deadline passes after the command exited reports the exit": {
 			script: "sleep 5 & exit 3", deadline: time.Second, wantCode: 3,
 		},
+		"Run when the deadline passes after the command crashed reports the signal": {
+			script: "sleep 5 & kill -SEGV $$", deadline: time.Second, wantCode: 139, wantReason: "killed by signal: segmentation fault",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -220,6 +224,26 @@ func TestHostRun_EndedAfterStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHostRun_LeftoverProcess(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Run when the command leaves a background child kills it", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		got := newHost(t, nil).Run(t.Context(), executor.Request{
+			Mode: executor.Unconfined, Argv: []string{"sh", "-c", "(sleep 1; : > late) >/dev/null 2>&1 & exit 0"},
+			Dir: dir, Env: []string{"PATH=/usr/bin:/bin"},
+		})
+		if got.Phase != executor.Exited || got.ExitCode != 0 {
+			t.Fatalf("Run() = %+v, want exited 0", got)
+		}
+		time.Sleep(1500 * time.Millisecond) // the child would write at 1s
+		if _, err := os.Stat(filepath.Join(dir, "late")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("background child outlived Run: stat err = %v", err)
+		}
+	})
 }
 
 func TestHostRun_BeforeStart(t *testing.T) {
@@ -402,6 +426,10 @@ func TestHostRun_KernelSandbox(t *testing.T) {
 			// fallback pins one status for both.
 			argv: []string{"sh", "-c", "echo x > " + filepath.Join(outside, "escape") + " || exit 9"},
 			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 9},
+		},
+		"Run confined lets the command kill a process group it made": {
+			argv: []string{"bash", "-c", "set -m; sleep 30 & kill -KILL -- -$!"},
+			want: executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 0},
 		},
 		"Run confined with a missing executable reports StartFailed from inside the sandbox": {
 			argv: []string{"sluice-no-such-binary"},

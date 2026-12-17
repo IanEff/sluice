@@ -4,7 +4,7 @@
 
 ## Today
 
-A person supplies a task, repository rules and path scope. `sluice` provisions a Git worktree, steers a writer CLI, checks the resulting changes against `FileMask` and commits accepted edits. Repository checks run before a read-only, repo-aware reviewer from a different vendor by default. Failures feed a bounded repair loop, and three things spend an attempt: a check that ran and failed, a writer or check that ran out of time, and a reviewer `revise` with a verified blocking finding. A command that never started halts with exit `2`, and `sluice status` says which stage failed and why. `needs_human` means the floor passed and the reviewer approved with no kept blocking findings; the person still decides whether to merge.
+A person supplies a task, repository rules and path scope. `sluice` provisions a Git worktree, steers a writer CLI, checks the resulting changes against `FileMask` and commits accepted edits. Repository checks run before a read-only, repo-aware reviewer from a different vendor by default. Failures feed a bounded repair loop, and three things spend an attempt: a check that ran and failed, a writer or check that ran out of time, and a reviewer `revise` with a verified blocking finding. A command that could not start halts with exit `2`, and `sluice status` says which stage failed and why. `needs_human` means the floor passed and the reviewer approved with no kept blocking findings; the person still decides whether to merge.
 
 The execution boundary and citation checks serve different purposes. The former constrains a process. The latter checks that a finding refers to real source. Neither proves that a reviewer noticed a broken caller or an unmet requirement.
 
