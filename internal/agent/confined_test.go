@@ -218,6 +218,42 @@ func TestLiveCLIInvoke_Unconfined(t *testing.T) {
 	})
 }
 
+func TestLiveCLIInvoke_UnconfinedError(t *testing.T) {
+	cases := map[string]struct {
+		binary  func(t *testing.T) string
+		timeout time.Duration
+		wantErr error
+		started bool
+	}{
+		"Invoke when an unconfined turn runs past its timeout keeps the execution and UnconfinedNote": {
+			binary:  func(t *testing.T) string { return writeScript(t, `sleep 30`) },
+			timeout: 2 * time.Second, wantErr: orchestrator.ErrTurnTimedOut, started: true,
+		},
+		"Invoke when an unconfined turn has a missing binary keeps the execution and UnconfinedNote": {
+			binary:  func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") },
+			timeout: 5 * time.Second, wantErr: agent.ErrTurnNotStarted,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			setupHost(t)
+			spec := confinedSpec(t, orchestrator.RoleWriter, "agy", tc.binary(t))
+			spec.RequireKernelSandbox, spec.Timeout = false, tc.timeout
+
+			got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), spec)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Invoke() err = %v, want %v", err, tc.wantErr)
+			}
+			if got.Execution == nil || got.Execution.Started != tc.started {
+				t.Errorf("Execution = %+v, want started=%t", got.Execution, tc.started)
+			}
+			if diff := cmp.Diff([]string{agent.UnconfinedNote}, got.NotChecked); diff != "" {
+				t.Errorf("NotChecked mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestTurnPolicy(t *testing.T) {
 	t.Parallel()
 

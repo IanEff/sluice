@@ -71,11 +71,8 @@ func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 
 	if !confined {
 		out, err := runTurn(ctx, l.Exec, spec, req)
-		if err != nil {
-			return orchestrator.TurnOutput{}, err
-		}
 		out.NotChecked = []string{UnconfinedNote}
-		return out, nil
+		return out, err
 	}
 	return l.invokeConfined(ctx, spec, req)
 }
