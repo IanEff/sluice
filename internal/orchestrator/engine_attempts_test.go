@@ -179,3 +179,99 @@ func TestEngineWriterTimeoutRecord(t *testing.T) {
 		}
 	})
 }
+
+func TestEngineResume(t *testing.T) {
+	t.Parallel()
+
+	newEngine := func(ws *stubWorkspace, verifier *stubVerifier, agents *stubAgents) *orchestrator.Engine {
+		ws.files = fstest.MapFS{"AGENTS.md": {Data: []byte("# Rules\n")}}
+		return &orchestrator.Engine{Store: newMemStore(), Workspace: ws, Verifier: verifier, Agents: agents}
+	}
+	resume := func(t *testing.T, eng *orchestrator.Engine, r orchestrator.Run) orchestrator.Run {
+		t.Helper()
+		if err := eng.PrepareResume(&r); err != nil {
+			t.Fatalf("PrepareResume() unexpected err: %v", err)
+		}
+		got, err := eng.RunUntilStop(t.Context(), r)
+		if err != nil {
+			t.Fatalf("RunUntilStop() unexpected err: %v", err)
+		}
+		return got
+	}
+	failing := red(1)
+	failing.OutputTail = "--- FAIL: TestAdd"
+
+	t.Run("Resume when a repair writer turn failed still tells the writer what failed", func(t *testing.T) {
+		t.Parallel()
+		agents := &stubAgents{writerErrs: []error{nil, errors.New("login expired")}, reviewOutputs: []string{approve}}
+		eng := newEngine(&stubWorkspace{}, &stubVerifier{results: []orchestrator.VerifyResult{failing}}, agents)
+		halted, err := eng.StartNew(t.Context(), validTestConfig(), validTestTask("resume-context"))
+		if err != nil {
+			t.Fatalf("StartNew() unexpected err: %v", err)
+		}
+		got := resume(t, eng, halted)
+		if prompt := agents.specs[2].Prompt; !strings.Contains(prompt, "--- FAIL: TestAdd") {
+			t.Errorf("resumed writer prompt lost the failure:\n%s", prompt)
+		}
+		if len(got.PriorHalts) != 1 || got.PriorHalts[0].Reason != "login expired" {
+			t.Errorf("PriorHalts = %+v, want the failed writer turn", got.PriorHalts)
+		}
+	})
+
+	t.Run("Resume when the new reviewer turn fails drops the earlier verdict and keeps it in history", func(t *testing.T) {
+		t.Parallel()
+		agents := &stubAgents{reviewOutputs: []string{"not json"}}
+		eng := newEngine(&stubWorkspace{}, &stubVerifier{}, agents)
+		halted, err := eng.StartNew(t.Context(), validTestConfig(), validTestTask("resume-review"))
+		if err != nil {
+			t.Fatalf("StartNew() unexpected err: %v", err)
+		}
+		halted.Attempts[0].Review = &orchestrator.ReviewResult{Decision: orchestrator.VerdictRevise}
+		agents.reviewErr = errors.New("no login")
+		got := resume(t, eng, halted)
+		if got.Attempts[0].Review != nil {
+			t.Errorf("Review = %+v, want none for a turn that gave no verdict", got.Attempts[0].Review)
+		}
+		if p := got.PriorHalts; len(p) != 1 || p[0].Attempt == nil || p[0].Attempt.Review == nil {
+			t.Errorf("PriorHalts = %+v, want the earlier verdict", p)
+		}
+	})
+
+	t.Run("StartNew when a repair writer times out still tells the next attempt what failed", func(t *testing.T) {
+		t.Parallel()
+		agents := &stubAgents{writerErrs: []error{nil, orchestrator.ErrTurnTimedOut}, reviewOutputs: []string{approve}}
+		eng := newEngine(&stubWorkspace{}, &stubVerifier{results: []orchestrator.VerifyResult{failing}}, agents)
+		cfg := validTestConfig()
+		cfg.MaxAttempts = 3
+		if _, err := eng.StartNew(t.Context(), cfg, validTestTask("timeout-context")); err != nil {
+			t.Fatalf("StartNew() unexpected err: %v", err)
+		}
+		if prompt := agents.specs[2].Prompt; !strings.Contains(prompt, "--- FAIL: TestAdd") || !strings.Contains(prompt, "ran out of time") {
+			t.Errorf("third writer prompt = %s, want the timeout and the earlier failure", prompt)
+		}
+	})
+}
+
+func TestEnginePrepareResumeRefuses(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]orchestrator.HaltCategory{
+		"PrepareResume when the budget is spent refuses":             orchestrator.HaltBudget,
+		"PrepareResume when a turn left its file mask refuses":       orchestrator.HaltScope,
+		"PrepareResume when the writer changed nothing refuses":      orchestrator.HaltNoChange,
+		"PrepareResume when an older record has no category refuses": "",
+	}
+	for name, category := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := orchestrator.Run{Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusWriting, HaltKind: orchestrator.HaltCode, HaltCategory: category}
+			err := (&orchestrator.Engine{}).PrepareResume(&r)
+			if !errors.Is(err, orchestrator.ErrResumeRefused) {
+				t.Fatalf("PrepareResume() err = %v, want ErrResumeRefused", err)
+			}
+			if r.Status != orchestrator.StatusHalted {
+				t.Errorf("Status = %q, want it left halted", r.Status)
+			}
+		})
+	}
+}

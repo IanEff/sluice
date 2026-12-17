@@ -26,8 +26,8 @@ func (s RunStatus) IsTerminalForRun() bool {
 type HaltKind string
 
 const (
-	HaltCode  HaltKind = "code"  // maps to CLI exit 1 (verify/review exhausted, mask violation, empty diff)
-	HaltInfra HaltKind = "infra" // maps to CLI exit 2 (CLI binary error, timeout, malformed reviewer JSON)
+	HaltCode  HaltKind = "code"  // maps to CLI exit 1 (attempts used up, mask violation, empty diff)
+	HaltInfra HaltKind = "infra" // maps to CLI exit 2 (CLI binary error, reviewer timeout, malformed reviewer JSON)
 )
 
 // HaltCategory says what kind of failure stopped a run in [StatusHalted], so
@@ -37,7 +37,7 @@ type HaltCategory string
 
 const (
 	HaltWorkspace    HaltCategory = "workspace"       // a git or worktree operation failed
-	HaltPrerequisite HaltCategory = "prerequisite"    // an adapter refused before starting a process, such as for a missing login or sandbox
+	HaltPrerequisite HaltCategory = "prerequisite"    // no process was started: a missing login or sandbox, invalid config, or a failure preparing the environment
 	HaltNotStarted   HaltCategory = "not_started"     // a process was attempted but the command itself never ran
 	HaltAgentFailed  HaltCategory = "agent_failed"    // an agent CLI ran and exited non-zero or was killed
 	HaltBadVerdict   HaltCategory = "invalid_verdict" // the reviewer's output was not a usable verdict
@@ -145,6 +145,17 @@ type AttemptRecord struct {
 	Review         *ReviewResult `json:"review,omitempty"`
 }
 
+// PriorHalt is what a run recorded when it stopped, kept after a resume moved
+// it on.
+type PriorHalt struct {
+	Stage    RunStatus    `json:"stage"`
+	Category HaltCategory `json:"category,omitempty"`
+	Reason   string       `json:"reason"`
+	// Attempt is the current attempt as it stood at the halt; nil when the run
+	// had not started one. A resumed stage may replace the live record.
+	Attempt *AttemptRecord `json:"attempt,omitempty"`
+}
+
 // CurrentSchemaVersion is the [Run.SchemaVersion] every newly written run.json
 // carries. Readers dispatch on it, so a change to the persisted shape that an
 // older reader would misread or reject must raise it.
@@ -173,4 +184,6 @@ type Run struct {
 	Attempt       int             `json:"attempt"`
 	Attempts      []AttemptRecord `json:"attempts"`
 	NotChecked    []string        `json:"not_checked"` // initialized to []string{} so JSON encodes [] rather than null
+	// PriorHalts holds one entry per resume, oldest first.
+	PriorHalts []PriorHalt `json:"prior_halts,omitempty"`
 }

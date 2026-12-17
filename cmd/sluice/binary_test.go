@@ -100,6 +100,11 @@ allowed_paths = ["calc.go"]
 		if !strings.Contains(stdout, "writer violated FileMask") {
 			t.Errorf("sluice run stdout missing FileMask halt:\n%s", stdout)
 		}
+
+		code, stdout, stderr = execSluice(t, binPath, "resume", "rogue-ci", "-repo", repoDir)
+		if code != 2 || !strings.Contains(stderr, "resume refused") {
+			t.Errorf("sluice resume of a scope halt = %d, want 2 and a refusal\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
 	})
 
 	t.Run("sluice binary when reviewer emits non-JSON chatter exits 2 and sluice resume recovers to exit 0", func(t *testing.T) {

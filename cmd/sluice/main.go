@@ -436,6 +436,10 @@ Resets a halted run back to the stage where it stopped (queued, writing,
 verifying, or reviewing) and drives it until needs_human or halted. Worktrees
 are hard-reset to the last clean checkpoint SHA before a writing retry.
 
+A run that halted on a code or policy veto (attempts used up, a FileMask
+violation, or a writer that changed nothing) is refused: drop it and run the
+task again.
+
 Flags:
   -repo <dir>     Path inside target git repository (default ".")
 
@@ -546,39 +550,49 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 			fmt.Fprintf(w, "Cause:    %s (%s)\n", cause, r.HaltCategory)
 		}
 	}
+	for _, halted := range r.PriorHalts {
+		fmt.Fprintf(w, "\nResumed after a halt at %s — %s\n", halted.Stage, halted.Reason)
+		if halted.Attempt != nil {
+			printAttempt(w, *halted.Attempt)
+		}
+	}
 	for _, att := range r.Attempts {
-		fmt.Fprintf(w, "\nAttempt %d (commit %s):\n", att.Number, shortSHA(att.CommitSHA))
-		if att.Writer != nil {
-			fmt.Fprintf(w, "  writer:     %s/%s — %s\n", att.Writer.Vendor, att.Writer.Model, describeExecution(att.Writer.Execution))
-		}
-		if att.WriterTimedOut {
-			fmt.Fprintln(w, "  timed out:  edits discarded, no checkpoint")
-		}
-		if len(att.ChangedFiles) > 0 {
-			fmt.Fprintf(w, "  changed:    %s\n", strings.Join(att.ChangedFiles, ", "))
-		}
-		if len(att.MaskViolations) > 0 {
-			fmt.Fprintf(w, "  violations: %s\n", strings.Join(att.MaskViolations, ", "))
-		}
-		if att.Verify != nil {
-			fmt.Fprintf(w, "  verify:     green=%t (%d command(s))\n", att.Verify.Green, len(att.Verify.Commands))
-			for _, c := range att.Verify.Commands {
-				fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
-			}
-		}
-		if att.Reviewer != nil {
-			fmt.Fprintf(w, "  reviewer:   %s/%s — %s\n", att.Reviewer.Vendor, att.Reviewer.Model, describeExecution(att.Reviewer.Execution))
-		}
-		if att.Review != nil {
-			fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)\n",
-				att.Review.Decision, att.Review.Vendor, att.Review.Model, len(att.Review.Kept), len(att.Review.Dropped))
-			for _, f := range att.Review.Kept {
-				fmt.Fprintf(w, "    - %s:%d %s\n", f.Path, f.Line, f.Claim)
-			}
-		}
+		printAttempt(w, att)
 	}
 	if len(r.NotChecked) > 0 {
 		fmt.Fprintf(w, "\nNot checked: %s\n", strings.Join(r.NotChecked, "; "))
+	}
+}
+
+func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
+	fmt.Fprintf(w, "\nAttempt %d (commit %s):\n", att.Number, shortSHA(att.CommitSHA))
+	if att.Writer != nil {
+		fmt.Fprintf(w, "  writer:     %s/%s — %s\n", att.Writer.Vendor, att.Writer.Model, describeExecution(att.Writer.Execution))
+	}
+	if att.WriterTimedOut {
+		fmt.Fprintln(w, "  timed out:  edits discarded, no checkpoint")
+	}
+	if len(att.ChangedFiles) > 0 {
+		fmt.Fprintf(w, "  changed:    %s\n", strings.Join(att.ChangedFiles, ", "))
+	}
+	if len(att.MaskViolations) > 0 {
+		fmt.Fprintf(w, "  violations: %s\n", strings.Join(att.MaskViolations, ", "))
+	}
+	if att.Verify != nil {
+		fmt.Fprintf(w, "  verify:     green=%t (%d command(s))\n", att.Verify.Green, len(att.Verify.Commands))
+		for _, c := range att.Verify.Commands {
+			fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
+		}
+	}
+	if att.Reviewer != nil {
+		fmt.Fprintf(w, "  reviewer:   %s/%s — %s\n", att.Reviewer.Vendor, att.Reviewer.Model, describeExecution(att.Reviewer.Execution))
+	}
+	if att.Review != nil {
+		fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)\n",
+			att.Review.Decision, att.Review.Vendor, att.Review.Model, len(att.Review.Kept), len(att.Review.Dropped))
+		for _, f := range att.Review.Kept {
+			fmt.Fprintf(w, "    - %s:%d %s\n", f.Path, f.Line, f.Claim)
+		}
 	}
 }
 
