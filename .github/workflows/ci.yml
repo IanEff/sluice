@@ -50,5 +50,9 @@ jobs:
       - name: test
         run: task test
 
+      # -v so the log shows which kernel-sandbox tests ran and which skipped.
+      - name: sandbox tests
+        run: go test -count=1 -v -run 'KernelSandbox|KernelEnforcement' ./internal/...
+
       - name: build
         run: task build
