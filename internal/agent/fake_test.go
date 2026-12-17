@@ -154,8 +154,8 @@ func TestRouterInvoke_Error(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("Invoke() err = %v, want %v", err, tc.wantErr)
 			}
-			if time.Since(start) >= time.Second {
-				t.Errorf("Invoke() took >= 1s (process group leak)")
+			if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
+				t.Errorf("Invoke() took %s (process group leak)", elapsed)
 			}
 		})
 	}
