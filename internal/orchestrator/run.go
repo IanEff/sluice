@@ -52,7 +52,7 @@ type ExecOutcome string
 const (
 	ExecSetupFailed ExecOutcome = "setup_failed"      // the execution environment failed before the command ran
 	ExecStartFailed ExecOutcome = "start_failed"      // the environment was ready but the command could not start in it
-	ExecExited      ExecOutcome = "exited"            // the command ran and exited on its own
+	ExecExited      ExecOutcome = "exited"            // the command ran to its own end, including death by a signal
 	ExecDeadline    ExecOutcome = "deadline_exceeded" // the deadline passed and the process group was killed
 	ExecCanceled    ExecOutcome = "canceled"          // the operator canceled and the process group was killed
 )
@@ -69,8 +69,8 @@ type Execution struct {
 	ExitCode *int        `json:"exit_code,omitempty"` // set only when Outcome is [ExecExited]
 	// DurationMS covers setup as well as the command, in milliseconds.
 	DurationMS int64 `json:"duration_ms"`
-	// Reason is sluice's explanation for any Outcome other than
-	// [ExecExited].
+	// Reason is sluice's explanation for a signal death or any Outcome other
+	// than [ExecExited].
 	Reason string `json:"reason,omitempty"`
 }
 

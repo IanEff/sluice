@@ -184,6 +184,76 @@ func TestHostRun_CommandDidNotRun(t *testing.T) {
 	}
 }
 
+func TestHostRun_EndedAfterStart(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		script     string
+		deadline   time.Duration
+		wantCode   int
+		wantReason string
+	}{
+		"Run when the command dies by signal reports an exit of 128 plus the signal": {
+			script: "kill -SEGV $$", wantCode: 139, wantReason: "killed by signal: segmentation fault",
+		},
+		"Run when a background child holds the output pipe reports the command's own exit": {
+			script: "sleep 5 & exit 0", wantCode: 0,
+		},
+		"Run when the deadline passes after the command exited reports the exit": {
+			script: "sleep 5 & exit 3", deadline: time.Second, wantCode: 3,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var stdout bytes.Buffer
+			req := executor.Request{
+				Mode: executor.Unconfined, Argv: []string{"sh", "-c", tc.script},
+				Dir: t.TempDir(), Env: []string{"PATH=/usr/bin:/bin"}, Stdout: &stdout,
+			}
+			if tc.deadline > 0 {
+				req.Deadline = time.Now().Add(tc.deadline)
+			}
+			got := newHost(t, nil).Run(t.Context(), req)
+			if got.Phase != executor.Exited || !got.Started || got.ExitCode != tc.wantCode || got.Reason != tc.wantReason {
+				t.Errorf("Run() = %+v, want exited %d with reason %q", got, tc.wantCode, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestHostRun_BeforeStart(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		dir      string
+		deadline time.Time
+		want     executor.Phase
+	}{
+		"Run when the working directory is missing reports a start failure": {
+			dir: "/nonexistent/sluice-dir", want: executor.StartFailed,
+		},
+		"Run when the deadline already passed reports the deadline without starting": {
+			deadline: time.Now().Add(-time.Second), want: executor.DeadlineExceeded,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := tc.dir
+			if dir == "" {
+				dir = t.TempDir()
+			}
+			got := newHost(t, nil).Run(t.Context(), executor.Request{
+				Mode: executor.Unconfined, Argv: []string{"true"}, Dir: dir, Deadline: tc.deadline,
+			})
+			if got.Phase != tc.want || got.Started {
+				t.Errorf("Run() = %+v, want phase %q and not started", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHostRun_Deadline(t *testing.T) {
 	t.Parallel()
 

@@ -403,3 +403,35 @@ func TestFloorRunFloor_Evidence(t *testing.T) {
 		}
 	})
 }
+
+// sequenceExecutor replays one scripted outcome per command.
+type sequenceExecutor struct{ outcomes []executor.Outcome }
+
+func (s *sequenceExecutor) Mode(bool) (executor.Mode, error) { return executor.Unconfined, nil }
+
+func (s *sequenceExecutor) Run(context.Context, executor.Request) executor.Outcome {
+	out := s.outcomes[0]
+	s.outcomes = s.outcomes[1:]
+	return out
+}
+
+func TestFloorRunFloor_SharedDeadline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RunFloor when earlier commands used up the deadline reports a timed out check", func(t *testing.T) {
+		t.Parallel()
+		x := &sequenceExecutor{outcomes: []executor.Outcome{
+			{Phase: executor.Exited, Started: true},
+			{Phase: executor.DeadlineExceeded, ExitCode: -1},
+		}}
+		got, err := verify.New(x).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: t.TempDir(), Commands: [][]string{{"one"}, {"two"}}, Timeout: time.Minute,
+		})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if got.Green || len(got.Commands) != 2 || !got.Commands[1].TimedOut {
+			t.Errorf("RunFloor() = %+v, want a red floor whose second command timed out", got)
+		}
+	})
+}

@@ -608,7 +608,11 @@ func describeExecution(x *orchestrator.Execution) string {
 	took := (time.Duration(x.DurationMS) * time.Millisecond).String()
 	switch {
 	case x.Outcome == orchestrator.ExecExited && x.ExitCode != nil:
-		return fmt.Sprintf("exited %d (%s, %s)", *x.ExitCode, where, took)
+		how := fmt.Sprintf("exited %d", *x.ExitCode)
+		if x.Reason != "" {
+			how += ", " + x.Reason
+		}
+		return fmt.Sprintf("%s (%s, %s)", how, where, took)
 	case x.Outcome == orchestrator.ExecDeadline && x.Started:
 		return fmt.Sprintf("ran past its deadline (%s, %s)", where, took)
 	case x.Outcome == orchestrator.ExecCanceled:

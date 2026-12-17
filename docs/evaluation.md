@@ -41,7 +41,7 @@ These are decisions, not proposed names for persisted states. Infrastructure fai
 
 The outcome must distinguish setup failure, command-start failure, completed pass or failure, deadline expiry and caller cancellation. A wrapper exit code alone cannot establish that the check ran. Unknown origin is infrastructure failure (exit `2`). Keep timeout distinct from a completed red check and cancellation distinct from either.
 
-**Timeout policy.** A verify check or writer turn that started and then ran past its deadline spends a repair attempt; at `max_attempts` it halts as code (exit `1`). The writer's partial edits are discarded and the next prompt says it ran out of time. A deadline reached before the command started is infrastructure failure. A reviewer timeout halts as infrastructure failure.
+**Timeout policy.** A verify check or writer turn that started and then ran past its deadline spends a repair attempt; at `max_attempts` it halts as code (exit `1`). The writer's partial edits are discarded and the next prompt says it ran out of time. A deadline reached before the first command started is infrastructure failure; one that earlier verify commands used up is a failed check. A command killed by a signal sluice did not send ran and failed. A reviewer timeout halts as infrastructure failure.
 
 **Regression:** use the same nonzero exit for a wrapper that fails before launching the check and for a check that runs and fails. The first halts at verification with `HaltInfra`, unchanged checkpoint and attempt, no reviewer or further writer. The second permits repair and ends in exit `1` at the cap. Exercise cancellation, deadline, output bounds and cleanup through both scripted and real process tests.
 

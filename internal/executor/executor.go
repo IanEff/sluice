@@ -52,8 +52,10 @@ const (
 	// be started inside it: a missing executable, a bad working directory,
 	// or an exec error.
 	StartFailed Phase = "start_failed"
-	// Exited means the command started and exited on its own;
-	// [Outcome.ExitCode] is its status.
+	// Exited means the command started and ran to its own end;
+	// [Outcome.ExitCode] is its status. A command killed by a signal sluice
+	// did not send counts, as 128 plus the signal number — the status bwrap
+	// reports for it — with the signal named in [Outcome.Reason].
 	Exited Phase = "exited"
 	// DeadlineExceeded means [Request.Deadline] passed and the process group
 	// was killed. [Outcome.Started] says whether the command had started.
@@ -77,7 +79,8 @@ type Outcome struct {
 	// Phase is [Exited]; otherwise it is -1.
 	ExitCode int
 	Duration time.Duration
-	// Reason explains a non-[Exited] phase in words sluice wrote. It never
+	// Reason explains a signal death or a non-[Exited] phase in words sluice
+	// wrote. It never
 	// contains the command's own output or environment.
 	Reason string
 }
@@ -168,6 +171,13 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	if len(req.Argv) == 0 || strings.TrimSpace(req.Argv[0]) == "" {
 		return finish(SetupFailed, "empty command")
 	}
+	if req.Dir != "" {
+		if info, err := os.Stat(req.Dir); err != nil {
+			return finish(StartFailed, fmt.Sprintf("working directory: %v", err))
+		} else if !info.IsDir() {
+			return finish(StartFailed, "working directory is not a directory: "+req.Dir)
+		}
+	}
 
 	bin, args := h.self, trampolineArgs(req)
 	cleanup := func() error { return nil }
@@ -220,6 +230,9 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 
 	if err := cmd.Start(); err != nil {
 		closeLogged(statusW, "status pipe writer")
+		if errors.Is(err, context.DeadlineExceeded) {
+			return finish(DeadlineExceeded, "deadline exceeded before the command started")
+		}
 		return finish(SetupFailed, fmt.Sprintf("start %s: %v", describeLauncher(req.Mode, h.Backend()), err))
 	}
 	closeLogged(statusW, "status pipe writer")
@@ -236,11 +249,15 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 
 	started, startErr := parseStatus(status.Bytes())
 	out.Started = started
+	state := cmd.ProcessState
+	// A command that exited by itself beat the deadline, even if the deadline
+	// passed while its output pipes were still draining.
+	ranToExit := started && state != nil && state.Exited()
 
 	switch {
 	case ctx.Err() != nil:
 		return finish(Canceled, "canceled by caller")
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded) && !ranToExit:
 		if started {
 			return finish(DeadlineExceeded, "deadline exceeded while the command ran")
 		}
@@ -251,13 +268,17 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 		return finish(SetupFailed, fmt.Sprintf("%s exited (%s) before starting the command", describeLauncher(req.Mode, h.Backend()), describeWait(waitErr)))
 	}
 
-	if waitErr == nil {
-		out.ExitCode = 0
+	// ProcessState, not waitErr, says how the command ended: waitErr is
+	// [exec.ErrWaitDelay] when a background child kept an output pipe open.
+	if state != nil && state.Exited() {
+		out.ExitCode = state.ExitCode()
 		return finish(Exited, "")
 	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok && exitErr.ExitCode() >= 0 {
-		out.ExitCode = exitErr.ExitCode()
-		return finish(Exited, "")
+	if state != nil {
+		if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			out.ExitCode = 128 + int(ws.Signal())
+			return finish(Exited, "killed by signal: "+ws.Signal().String())
+		}
 	}
 	return finish(SetupFailed, fmt.Sprintf("wait for command: %s", describeWait(waitErr)))
 }

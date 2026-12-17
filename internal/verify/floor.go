@@ -50,8 +50,9 @@ type Executor interface {
 // afterwards. Go commands therefore need every module already in the host
 // module cache.
 //
-// A command that exits non-zero, or that started and then ran past the
-// deadline, is a failed check. A command that never started is not a check
+// A command that exits non-zero, dies by signal, or runs past the deadline
+// after starting is a failed check, and so is a floor whose earlier commands
+// used up the deadline. A command that otherwise never started is not a check
 // result at all: RunFloor returns [ErrCheckNotRun] instead.
 type Floor struct {
 	TailBytes int      // max trailing stdout+stderr bytes retained; <= 0 uses 16384
@@ -141,24 +142,30 @@ func (f *Floor) runAll(ctx context.Context, tmpl executor.Request, cmds [][]stri
 	deadline := time.Now().Add(timeout)
 
 	results := make([]orchestrator.CommandResult, 0, len(cmds))
-	for _, argv := range cmds {
+	for i, argv := range cmds {
 		req := tmpl
 		req.Argv, req.Stdout, req.Stderr, req.Deadline = argv, tail, tail, deadline
-		res, err := checkResult(ctx, argv, f.Exec.Run(ctx, req))
+		out := f.Exec.Run(ctx, req)
+		res, err := checkResult(ctx, argv, out)
+		// Earlier commands spent the shared deadline, so the floor itself
+		// ran out of time.
+		if i > 0 && out.Phase == executor.DeadlineExceeded && !out.Started {
+			res.TimedOut, err = true, nil
+		}
 		results = append(results, res)
 		if err != nil {
 			return orchestrator.VerifyResult{Commands: results, OutputTail: tail.String()}, err
 		}
 
 		if res.ExitCode != 0 || res.TimedOut {
-			out := tail.String()
+			output := tail.String()
 			if res.TimedOut {
-				out += "\n[sluice: verify timed out]"
+				output += "\n[sluice: verify timed out]"
 			}
 			return orchestrator.VerifyResult{
 				Green:      false,
 				Commands:   results,
-				OutputTail: out,
+				OutputTail: output,
 			}, nil
 		}
 	}
