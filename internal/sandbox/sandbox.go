@@ -191,7 +191,7 @@ func BuildSeatbeltProfile(p Policy) (string, error) {
 	writeRule(&b, "(deny file-read* file-write*", hidden)
 
 	b.WriteString(keychainRules)
-	b.WriteString("(deny signal (target others))\n")
+	b.WriteString("(deny signal (target others))\n(allow signal (target same-sandbox))\n")
 
 	if !p.Network {
 		b.WriteString("(deny network-outbound (remote ip))\n" +

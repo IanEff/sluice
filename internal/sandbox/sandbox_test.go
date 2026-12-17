@@ -39,7 +39,8 @@ func TestBuildSeatbeltProfile_Success(t *testing.T) {
 		"(deny mach-lookup\n" +
 		"  (global-name \"com.apple.securityd.xpc\")\n" +
 		"  (global-name \"com.apple.security.agent\"))\n" +
-		"(deny signal (target others))\n"
+		"(deny signal (target others))\n" +
+		"(allow signal (target same-sandbox))\n"
 	sockets := func(writable ...string) string {
 		s := "(deny network-outbound (remote unix-socket))\n" +
 			"(allow network-outbound\n" +
