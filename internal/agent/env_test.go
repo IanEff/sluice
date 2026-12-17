@@ -142,7 +142,7 @@ printf 'has_path=%s ssh=%s ant=%s nosys=%s prompt=%s\n' \
   "${GIT_TERMINAL_PROMPT:-}"
 `)
 
-	got, err := agent.NewRouter().Invoke(t.Context(), orchestrator.TurnSpec{
+	got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), orchestrator.TurnSpec{
 		Role:        orchestrator.RoleWriter,
 		Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: filepath.Clean(script)},
 		WorktreeDir: t.TempDir(),

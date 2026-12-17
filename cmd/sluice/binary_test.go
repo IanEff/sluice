@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ianeff/sluice/internal/sandbox"
+	"github.com/ianeff/sluice/internal/verify"
 )
 
 func TestCompiledBinaryEndToEnd(t *testing.T) {
@@ -40,6 +43,12 @@ allowed_paths = ["calc.go"]
 			}
 		}
 
+		// The binary detects the sandbox the same way this process does, so a
+		// host without one (or a test run nested inside one) gets the note.
+		wantNotChecked := "Not checked: missing steering file: docs/missing-notes.md; live vendor API"
+		if !sandbox.Detect().Available() {
+			wantNotChecked = "Not checked: missing steering file: docs/missing-notes.md; " + verify.UnconfinedNote + "; live vendor API"
+		}
 		code, stdout, stderr = execSluice(t, binPath, "status", "fix-add", "-repo", repoDir)
 		if code != 0 {
 			t.Fatalf("sluice status exit = %d, want 0 (stderr=%s)", code, stderr)
@@ -49,7 +58,7 @@ allowed_paths = ["calc.go"]
 			"verify:     green=false",
 			"verify:     green=true",
 			"(1 kept, 1 dropped)",
-			"Not checked: missing steering file: docs/missing-notes.md; live vendor API",
+			wantNotChecked,
 		} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("sluice status stdout missing %q:\n%s", want, stdout)
@@ -90,6 +99,11 @@ allowed_paths = ["calc.go"]
 		}
 		if !strings.Contains(stdout, "writer violated FileMask") {
 			t.Errorf("sluice run stdout missing FileMask halt:\n%s", stdout)
+		}
+
+		code, stdout, stderr = execSluice(t, binPath, "resume", "rogue-ci", "-repo", repoDir)
+		if code != 2 || !strings.Contains(stderr, "resume refused") {
+			t.Errorf("sluice resume of a scope halt = %d, want 2 and a refusal\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 	})
 
@@ -175,6 +189,7 @@ func TestAdd(t *testing.T) {
 	writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 base_branch       = "main"
 verify            = [["go", "test", "./..."]]
+allow_unsandboxed = true
 steering_files    = ["AGENTS.md", "docs/missing-notes.md"]
 allow_same_vendor = true
 max_attempts      = 3

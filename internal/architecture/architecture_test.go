@@ -53,6 +53,38 @@ func TestOrchestratorIsPureStdlib(t *testing.T) {
 	}
 }
 
+// TestFoundationPackagesStayBelowLeaves pins the packages leaf adapters may
+// share. internal/sandbox imports only the standard library, so it knows
+// nothing about run state, git, or agent vendors. internal/executor adds only
+// internal/sandbox, so process supervision stays one layer that agent turns
+// and verify checks both go through, and swapping the sandbox backend touches
+// no leaf.
+func TestFoundationPackagesStayBelowLeaves(t *testing.T) {
+	t.Parallel()
+
+	allowed := map[string][]string{
+		modulePath + "/internal/sandbox":  nil,
+		modulePath + "/internal/executor": {modulePath + "/internal/sandbox"},
+	}
+	byPath := make(map[string]listedPackage)
+	for _, pkg := range listModulePackages(t) {
+		byPath[pkg.ImportPath] = pkg
+	}
+	for target, internal := range allowed {
+		pkg, ok := byPath[target]
+		if !ok {
+			t.Errorf("package %q not found in go list output", target)
+			continue
+		}
+		for _, imp := range pkg.Imports {
+			firstSeg, _, _ := strings.Cut(imp, "/")
+			if strings.Contains(firstSeg, ".") && !slices.Contains(internal, imp) {
+				t.Errorf("%s imports %q; it may import only the standard library and %q", target, imp, internal)
+			}
+		}
+	}
+}
+
 func TestLeafPackagesDoNotCrossImport(t *testing.T) {
 	t.Parallel()
 

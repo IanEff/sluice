@@ -1,6 +1,6 @@
 # sluice
 
-Vendor-neutral coding-agent orchestrator in Go, mid-build: the worktree state machine, `FileMask` enforcement, process-group `verify` runner, citation check, and CLI lifecycle work offline against `vendor = "fake"`, while live vendor CLI adapters and OS sandboxing are still unwired.
+Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, `agy`, or `fake`), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Per-attempt transcripts on disk and parallel waves don't exist yet.
 
 `sluice` owns `git`; agents edit files inside a `FileMask` and never commit, switch branches, or merge.
 
@@ -35,29 +35,62 @@ go test -race ./... && go vet ./...
 
 | Command | What it does | Refuses when |
 |---|---|---|
-| `sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]` | Provisions `<git-common-dir>/sluice/worktrees/<id>` on `sluice/<id>`, runs write → verify → review up to `max_attempts` (default `2`) | `needs_human` runs hit `max_needs_human` (default `2`), model is unpinned (`*-latest`), or writer and reviewer share a vendor without `allow_same_vendor = true` |
-| `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints per-attempt commits, verify status, kept/dropped citations, and `Not checked` items | `<id>` does not exist |
-| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted` |
+| `sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]` | Provisions `<git-common-dir>/sluice/worktrees/<id>` on `sluice/<id>`, runs write → verify → review up to `max_attempts` (default `2`) | `needs_human` runs hit `max_needs_human` (default `2`), model is unpinned (`*-latest`), or writer and reviewer share a vendor without `allow_same_vendor = true`; halts when the host has no kernel sandbox and `allow_unsandboxed` is unset, or the pinned vendor has no login a sandboxed turn can use |
+| `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints the halt cause, per-attempt commits, how each writer turn, reviewer turn and verify command ran (or why it never started), kept/dropped citations, and `Not checked` items | `<id>` does not exist |
+| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted`, or halted on a code or policy veto (attempts used up, `FileMask` violation, unchanged worktree) |
 | `sluice land <id> [-repo <dir>]` | Marks a `needs_human` run `landed`, deletes the scratch worktree, and leaves branch `sluice/<id>` intact to merge | Run is not in `needs_human` |
 | `sluice drop <id> [-repo <dir>]` | Marks a run `dropped`, freeing its backpressure slot and deleting both the scratch worktree and branch `sluice/<id>` | Run is already `landed` or `dropped` |
 | `sluice help [<command>]` | Prints top-level or per-command flags and exit codes | Unknown `<command>` |
 
-Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify/review exhausted `max_attempts`, empty writer diff, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, or reviewer/CLI infrastructure failure).
+Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that could not start, or reviewer/CLI infrastructure failure).
+
+A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
+
+## Live vendor runs and the sandbox
+
+Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's and `agy`'s interactive logins among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
+
+| Vendor | Login a sandboxed turn uses | Set up once |
+|---|---|---|
+| `claude` | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` from the environment | `claude setup-token`, then export the token |
+| `codex` | a copy of `$CODEX_HOME/auth.json` (default `~/.codex`) staged into the turn, or `OPENAI_API_KEY` | `codex login`; a token codex refreshes mid-turn is written back to the host copy if the account matches and the host copy did not change underneath it |
+| `agy` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | an API key; the interactive `agy login` lives only in the keychain |
+
+A turn with none of these halts before the CLI starts (`agent.ErrNoLogin`).
+
+`internal/sandbox` builds one kernel policy per turn and knows nothing about vendors or git. `agent.TurnPolicy` and `verify.Floor` decide what goes into it:
+
+| | Agent turn (writer) | Agent turn (reviewer) | `verify` command |
+|---|---|---|---|
+| Worktree | writable, except `.git` and each concrete `protected_paths` entry | read-only | read-only |
+| `HOME`, `TMPDIR`, `GOCACHE`, `XDG_*` | fresh scratch tree, deleted after the turn | same | fresh scratch tree per `verify` run |
+| `GOMODCACHE` | host cache, read-only | same | same |
+| Network | open (the CLI needs its API) | open | loopback only |
+| Credential stores (`sandbox.DefaultHiddenPaths`: `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.claude`, `~/.codex`, `~/.gemini`, keychains, and more) | unreadable | unreadable | unreadable |
+| Unix sockets (Docker, ssh-agent) | only DNS and sockets inside the scratch tree (Seatbelt) | same | same |
+| Vendor's own sandbox flag | off: macOS refuses a Seatbelt sandbox inside another | off | n/a |
+
+The `verify` floor gets the strictest column because it is the one place sluice certainly executes code the writer produced. Its environment is cut to `sandbox.BaseEnv`, so no API key or `SSH_AUTH_SOCK` reaches a test binary even without a sandbox.
+
+When the host has no usable sandbox (no `bwrap`, or `sluice` itself running inside a Seatbelt sandbox), runs halt unless `sluice.toml` sets `allow_unsandboxed = true`. With it set, `codex` and `agy` fall back to their own `--sandbox` flags, `claude` writers lose `Bash`, and the gap is recorded in `run.json`'s `not_checked`.
+
+What the sandbox does not stop:
+
+- Agent turns can read any host file outside the hidden list, sibling repositories included, and reach the network and any TCP service on localhost.
+- `bwrap` can only mount over paths that exist when the turn starts, so a protected path the writer creates (a new `.github/`) is caught by the post-turn `FileMask` check, not by the kernel. Linux also has no unix-socket filter: known Docker, containerd, podman, D-Bus and `/tmp/ssh-*` agent sockets are hidden, and abstract sockets stay reachable while the network is open.
+- The Linux path runs its kernel-sandbox tests under a real `bwrap` on the Ubuntu CI runner, trampoline included; no live vendor turn has run under it. The kernel-sandbox tests skip wherever `sandbox.Detect` finds no usable sandbox, and CI logs which of them ran; a skip is not a pass. The macOS path is covered by `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/`, which has a real `codex` turn try each escape above.
 
 ## Staged Roadmap (not wired yet)
 
-- **Close `v0.1` (single hardened worker cell):**
-  - Live `claude`, `codex`, and `agy` subprocess runners in `internal/agent` (`NewRouter` currently registers `"fake"` only) plus persisted per-attempt agent logs.
-  - Cross-vendor environment scrubbing stripping non-active vendor API keys and `SSH_AUTH_SOCK`.
-  - OS kernel sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) in `internal/workspace` enforcing read-only review and `protected_paths` (`.git/**`, `.github/**`, `sluice.toml`) during execution.
-  - AST/import conformance checks in `internal/architecture`.
+- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; reconcile interrupted work on resume and replace the blanket refusal to resume a vetoed run with recorded authorization; score reviewers against fixture repositories with known defects; keep per-attempt writer and reviewer `stdout`/`stderr` under `<git-common-dir>/sluice/runs/<id>/`; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
 - **`v0.2` (deterministic wave runner & sibling rebase bus):** `plan.toml` ordered `[[waves]]` of `Task`s, pre-flight disjoint-`FileMask` validation across parallel siblings, `flock`-guarded `RunStore` admission, a `WaitGroup.Go` worker pool, inline `sluice run` task flags, and automatic sibling rebase + 0-token `verify` re-runs on `land`.
 - **`v0.3` (`sluice plan` spec & decomposer):** read-only Architect turn (`ReviewerMask()`) that inspects the repository, drafts a short spec and `plan.toml` wave manifest, and pauses at a human approval checkpoint before `v0.2` dispatches workers.
 - **Additional concurrency axes:** multi-vendor concurrent review quorums over clean checkpoint commits and `TestOnlyMask` → `ImplOnlyMask` split test/code passes.
 
 ## Docs
 
-- [docs/overview.md](docs/overview.md) — five-stage loop overview
+- [docs/overview.md](docs/overview.md) — what a run tells the reviewer today and what it should establish next
+- [docs/evaluation.md](docs/evaluation.md) — execution and evidence contracts, support matrix, recovery and capacity rules
 - [docs/design.md](docs/design.md) — state machine, config schema, package boundaries, `v0.1`–`v0.3` roadmap, and rejected approaches
 - [docs/diagrams/sluice-roadmap-and-ux.md](docs/diagrams/sluice-roadmap-and-ux.md) — developer-perspective workflow, two-wave terminal sequence, and parallelization diagrams
 - [docs/diagrams/sluice-c4.md](docs/diagrams/sluice-c4.md) & [docs/diagrams/sluice-operations.md](docs/diagrams/sluice-operations.md) — C4 package boundaries, state machine, and turn sequences

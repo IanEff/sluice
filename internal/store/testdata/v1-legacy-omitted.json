@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "legacy-omitted",
+  "created_at": "2026-12-09T14:00:00Z",
+  "updated_at": "2026-12-09T14:20:00Z",
+  "status": "needs_human",
+  "config": {
+    "base_branch": "main",
+    "verify": [["go", "test", "./..."]],
+    "writer": {"vendor": "claude", "model": "claude-sonnet-4-6"},
+    "reviewer": {"vendor": "codex", "model": "gpt-5.1-codex"},
+    "steering_files": ["AGENTS.md", "docs/rejected.md"],
+    "protected_paths": [".git/**", ".github/**", "sluice.toml"],
+    "max_attempts": 2,
+    "max_needs_human": 2,
+    "turn_timeout_sec": 600
+  },
+  "task": {
+    "id": "legacy-omitted",
+    "goal": "Add a Sub function.",
+    "allowed_paths": ["**"]
+  },
+  "branch": "sluice/legacy-omitted",
+  "worktree_dir": "/repo/.git/sluice/worktrees/legacy-omitted",
+  "base_sha": "3333333333333333333333333333333333333333",
+  "head_sha": "4444444444444444444444444444444444444444",
+  "attempt": 1,
+  "attempts": [
+    {
+      "number": 1,
+      "commit_sha": "4444444444444444444444444444444444444444",
+      "changed_files": ["calc.go"],
+      "verify": {
+        "green": true,
+        "commands": [{"argv": ["go", "test", "./..."], "exit_code": 0, "duration_ms": 812}]
+      },
+      "review": {
+        "vendor": "codex",
+        "model": "gpt-5.1-codex",
+        "decision": "approve",
+        "duration_ms": 41000
+      }
+    }
+  ],
+  "not_checked": ["os_kernel_sandbox (unavailable; vendor --sandbox flags and post-turn git FileMask only)"]
+}

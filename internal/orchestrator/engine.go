@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,10 @@ import (
 // ErrBackPressureFull is returned by [Engine.StartNew] when the count of runs
 // in [StatusNeedsHuman] has reached [Config.MaxNeedsHuman].
 var ErrBackPressureFull = errors.New("human review queue at capacity")
+
+// ErrResumeRefused is returned by [Engine.PrepareResume] for a halted run that
+// needs an operator's decision rather than a retry.
+var ErrResumeRefused = errors.New("resume refused")
 
 // Engine advances a [Run] through its write-verify-review state machine,
 // persisting state after every transition until [RunStatus.IsTerminalForRun]
@@ -71,7 +76,7 @@ func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, erro
 
 	now := e.now()
 	run := Run{
-		SchemaVersion: 1,
+		SchemaVersion: CurrentSchemaVersion,
 		ID:            task.ID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
@@ -100,6 +105,7 @@ func (e *Engine) notifyStep(r Run) {
 	}
 	r.Attempts = slices.Clone(r.Attempts)
 	r.NotChecked = slices.Clone(r.NotChecked)
+	r.PriorHalts = slices.Clone(r.PriorHalts)
 	e.OnStep(r)
 }
 
@@ -151,7 +157,7 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusQueued, HaltInfra, err.Error())
+		return halt(r, StatusQueued, HaltInfra, HaltWorkspace, err.Error())
 	}
 	r.WorktreeDir = dir
 	r.Branch = branch
@@ -162,34 +168,44 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 	return nil
 }
 
-func halt(r *Run, stage RunStatus, kind HaltKind, reason string) error {
+func halt(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, reason string) error {
 	r.Status = StatusHalted
 	r.LastStage = stage
 	r.HaltKind = kind
+	r.HaltCategory = category
 	r.HaltReason = reason
 	return nil
 }
 
+// turnFailure classifies an agent turn that returned an error, from what its
+// adapter reported about the process.
+func turnFailure(x *Execution) HaltCategory {
+	switch {
+	case x == nil:
+		return HaltPrerequisite
+	case !x.Started:
+		return HaltNotStarted
+	default:
+		return HaltAgentFailed
+	}
+}
+
 func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
-	if err := e.Workspace.ResetTo(ctx, r.WorktreeDir, r.HeadSHA); err != nil {
+	startSHA := r.HeadSHA
+	if err := e.Workspace.ResetTo(ctx, r.WorktreeDir, startSHA); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	docs, err := e.loadSteering(r)
 	if err != nil {
-		return halt(r, StatusWriting, HaltInfra, err.Error())
-	}
-
-	var prev *AttemptRecord
-	if r.Attempt > 1 && len(r.Attempts) > 0 {
-		prev = &r.Attempts[len(r.Attempts)-1]
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	mask := WriterMask(r.Task.AllowedPaths, r.Config.ProtectedPaths)
-	prompt := BuildWriterPrompt(r.Task, mask, docs, r.Attempt, prev)
+	prompt := BuildWriterPrompt(r.Task, mask, docs, r.Attempt, repairContext(r))
 
 	out, err := e.Agents.Invoke(ctx, TurnSpec{
 		Role:                 RoleWriter,
@@ -199,19 +215,26 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		Prompt:               prompt,
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
-		RequireKernelSandbox: r.Config.RequireKernelSandbox,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	upsertAttempt(r, AttemptRecord{
+		Number: r.Attempt,
+		Writer: &TurnRecord{Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution},
+	})
+	recordNotChecked(r, out.NotChecked)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if errors.Is(err, ErrTurnTimedOut) {
+			currentAttempt(r).WriterTimedOut = true
+			return spendAttempt(r, StatusWriting, "writer timed out after max_attempts")
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, turnFailure(out.Execution), err.Error())
 	}
 
-	recordNotChecked(r, out.NotChecked)
-
 	if out.ExitCode != 0 {
-		return halt(r, StatusWriting, HaltInfra, fmt.Sprintf("writer exited with code %d", out.ExitCode))
+		return halt(r, StatusWriting, HaltInfra, HaltAgentFailed, fmt.Sprintf("writer exited with code %d", out.ExitCode))
 	}
 
 	commitMsg := fmt.Sprintf("sluice(%s): attempt %d", r.ID, r.Attempt)
@@ -220,24 +243,49 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusWriting, HaltInfra, err.Error())
+		return halt(r, StatusWriting, HaltInfra, HaltWorkspace, err.Error())
 	}
+	att := currentAttempt(r)
 	if len(violations) > 0 {
-		upsertAttempt(r, AttemptRecord{Number: r.Attempt, MaskViolations: violations})
-		return halt(r, StatusWriting, HaltCode, "writer violated FileMask")
+		att.MaskViolations = violations
+		return halt(r, StatusWriting, HaltCode, HaltScope, "writer violated FileMask")
 	}
-	if newSHA == r.BaseSHA {
-		return halt(r, StatusWriting, HaltCode, "writer produced no changes")
+	if newSHA == startSHA {
+		return halt(r, StatusWriting, HaltCode, HaltNoChange, "writer produced no changes")
 	}
 
 	r.HeadSHA = newSHA
-	upsertAttempt(r, AttemptRecord{
-		Number:       r.Attempt,
-		CommitSHA:    newSHA,
-		ChangedFiles: changed,
-	})
+	att.CommitSHA = newSHA
+	att.ChangedFiles = changed
 	r.Status = StatusVerifying
 	return nil
+}
+
+// repairContext returns what the writer is told about earlier work: the
+// latest attempt before the current one, or nil. A timed-out attempt produced
+// no checkpoint to judge, so it borrows the failure that was still being
+// repaired.
+func repairContext(r *Run) *AttemptRecord {
+	var earlier []AttemptRecord
+	for _, att := range r.Attempts {
+		if att.Number < r.Attempt {
+			earlier = append(earlier, att)
+		}
+	}
+	if len(earlier) == 0 {
+		return nil
+	}
+	slices.SortFunc(earlier, func(a, b AttemptRecord) int { return cmp.Compare(a.Number, b.Number) })
+	prev := earlier[len(earlier)-1]
+	if prev.WriterTimedOut {
+		for _, att := range slices.Backward(earlier) {
+			if att.Verify != nil || att.Review != nil {
+				prev.Verify, prev.Review = att.Verify, att.Review
+				break
+			}
+		}
+	}
+	return &prev
 }
 
 func recordNotChecked(r *Run, notes []string) {
@@ -277,13 +325,23 @@ func upsertAttempt(r *Run, rec AttemptRecord) {
 }
 
 func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
-	timeout := time.Duration(r.Config.TurnTimeoutSec) * time.Second
-	res, err := e.Verifier.RunFloor(ctx, r.WorktreeDir, r.Config.Verify, timeout)
+	res, err := e.Verifier.RunFloor(ctx, VerifySpec{
+		WorktreeDir:          r.WorktreeDir,
+		Commands:             r.Config.Verify,
+		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
+	})
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	recordNotChecked(r, res.NotChecked)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		category := HaltPrerequisite
+		if len(res.Commands) > 0 {
+			currentAttempt(r).Verify = &res
+			category = HaltNotStarted
 		}
-		return halt(r, StatusVerifying, HaltInfra, err.Error())
+		return halt(r, StatusVerifying, HaltInfra, category, err.Error())
 	}
 
 	currentAttempt(r).Verify = &res
@@ -291,12 +349,18 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		r.Status = StatusReviewing
 		return nil
 	}
+	return spendAttempt(r, StatusVerifying, "verification floor failed after max_attempts")
+}
+
+// spendAttempt sends r back to the writer for another attempt, or halts it at
+// stage as [HaltCode] with reason once [Config.MaxAttempts] is used up.
+func spendAttempt(r *Run, stage RunStatus, reason string) error {
 	if r.Attempt < r.Config.MaxAttempts {
 		r.Attempt++
 		r.Status = StatusWriting
 		return nil
 	}
-	return halt(r, StatusVerifying, HaltCode, "verification floor failed after max_attempts")
+	return halt(r, stage, HaltCode, HaltBudget, reason)
 }
 
 func currentAttempt(r *Run) *AttemptRecord {
@@ -312,7 +376,7 @@ func currentAttempt(r *Run) *AttemptRecord {
 func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	docs, err := e.loadSteering(r)
 	if err != nil {
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	mask := ReviewerMask()
@@ -326,32 +390,38 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		Prompt:               prompt,
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
-		RequireKernelSandbox: r.Config.RequireKernelSandbox,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	recordNotChecked(r, out.NotChecked)
+	att := currentAttempt(r)
+	att.Reviewer = &TurnRecord{Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution}
+	att.Review = nil // a verdict belongs to the turn that gave it
 
 	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 	if len(violations) > 0 {
 		currentAttempt(r).MaskViolations = violations
-		return halt(r, StatusReviewing, HaltCode, "reviewer violated read-only FileMask")
+		return halt(r, StatusReviewing, HaltCode, HaltScope, "reviewer violated read-only FileMask")
 	}
 
-	if invokeErr != nil || out.ExitCode != 0 {
-		return halt(r, StatusReviewing, HaltInfra, "reviewer subprocess failed")
+	if invokeErr != nil {
+		return halt(r, StatusReviewing, HaltInfra, turnFailure(out.Execution), invokeErr.Error())
+	}
+	if out.ExitCode != 0 {
+		return halt(r, StatusReviewing, HaltInfra, HaltAgentFailed, fmt.Sprintf("reviewer exited with code %d", out.ExitCode))
 	}
 
 	raw, err := ParseReviewVerdict(out.Stdout)
 	if err != nil {
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltBadVerdict, err.Error())
 	}
 
 	kept, dropped, err := e.Workspace.VerifyFindings(ctx, r.WorktreeDir, raw.Findings)
@@ -359,7 +429,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return halt(r, StatusReviewing, HaltInfra, err.Error())
+		return halt(r, StatusReviewing, HaltInfra, HaltWorkspace, err.Error())
 	}
 
 	recordNotChecked(r, raw.NotChecked)
@@ -381,32 +451,53 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	}
 
 	if raw.Verdict == VerdictRevise && blockingKept == 0 {
-		return halt(r, StatusReviewing, HaltInfra, "reviewer returned revise but all blocking citations failed verification")
+		return halt(r, StatusReviewing, HaltInfra, HaltBadVerdict, "reviewer returned revise but all blocking citations failed verification")
 	}
 	if raw.Verdict == VerdictApprove && blockingKept == 0 {
 		r.Status = StatusNeedsHuman
 		return nil
 	}
-	if r.Attempt < r.Config.MaxAttempts {
-		r.Attempt++
-		r.Status = StatusWriting
-		return nil
-	}
-	return halt(r, StatusReviewing, HaltCode, "reviewer vetoed after max_attempts")
+	return spendAttempt(r, StatusReviewing, "reviewer vetoed after max_attempts")
 }
 
 // PrepareResume resets a halted [Run] back to the stage where it stopped so
-// [Engine.RunUntilStop] can retry from the last checkpoint.
+// [Engine.RunUntilStop] can retry from the last checkpoint, first copying the
+// halt and the current attempt into [Run.PriorHalts].
+//
+// It refuses, leaving r unchanged, a run that is not halted and — wrapping
+// [ErrResumeRefused] — a [HaltCode] halt: resuming grants no new work after a
+// spent budget, a scope violation, or a writer that changed nothing.
 func (e *Engine) PrepareResume(r *Run) error {
 	if r.Status != StatusHalted {
 		return fmt.Errorf("run %q has status %q, must be %q to resume", r.ID, r.Status, StatusHalted)
+	}
+	if r.HaltKind == HaltCode {
+		var why string
+		switch r.HaltCategory {
+		case HaltBudget:
+			why = fmt.Sprintf("it used all %d attempts", r.Config.MaxAttempts)
+		case HaltScope:
+			why = "a turn changed paths outside its file mask"
+		case HaltNoChange:
+			why = "the writer changed nothing"
+		default:
+			why = "it ended in a code or policy veto"
+		}
+		return fmt.Errorf("%w: run %q halted because %s; to try again, drop it and start a new run", ErrResumeRefused, r.ID, why)
 	}
 	next := r.LastStage
 	if next == "" {
 		next = StatusWriting
 	}
+	halted := PriorHalt{Stage: r.LastStage, Category: r.HaltCategory, Reason: r.HaltReason}
+	if i := slices.IndexFunc(r.Attempts, func(a AttemptRecord) bool { return a.Number == r.Attempt }); i >= 0 {
+		att := r.Attempts[i]
+		halted.Attempt = &att
+	}
+	r.PriorHalts = append(r.PriorHalts, halted)
 	r.Status = next
 	r.HaltKind = ""
+	r.HaltCategory = ""
 	r.HaltReason = ""
 	return nil
 }

@@ -1,0 +1,6 @@
+{
+  "schema_version": 99,
+  "id": "future",
+  "status": "queued",
+  "evidence": {"baseline": "green"}
+}

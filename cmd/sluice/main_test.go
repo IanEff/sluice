@@ -140,6 +140,7 @@ fi
 	writeText(t, cfgPath, fmt.Sprintf(`
 base_branch       = "main"
 verify            = [["sh", "-c", "grep -q '^fixed$' answer.txt"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 max_attempts      = 2
 max_needs_human   = 1
@@ -252,6 +253,7 @@ printf 'pwned\n' > .github/ci.yml
 `)
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 [writer]
 vendor = "fake"
@@ -297,6 +299,7 @@ printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
 
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
+allow_unsandboxed = true
 allow_same_vendor = true
 [writer]
 vendor = "fake"
@@ -323,6 +326,14 @@ binary = %q
 		}
 		if !strings.Contains(out.String(), "needs_human ready on branch sluice/resume-me") {
 			t.Errorf("resume stdout missing needs_human:\n%s", out.String())
+		}
+
+		out.Reset()
+		if code := run(t.Context(), []string{"status", "resume-me", "-repo", repoDir}, &out, &errBuf); code != 0 {
+			t.Fatalf("sluice status exit code = %d, want 0\nstderr:\n%s", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "Resumed after a halt at reviewing") {
+			t.Errorf("status lost the halt that was resumed:\n%s", out.String())
 		}
 	})
 }

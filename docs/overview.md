@@ -1,12 +1,15 @@
 # sluice: overview
 
-`sluice` is a **vendor-neutral coding-agent orchestrator** written in Go.
+`sluice` is a vendor-neutral coding-agent orchestrator written in Go. Its job is to help a person decide whether a change deserves review. A successful run should show what was evaluated and what remains uncertain. A failed run should distinguish code that needs repair from an evaluation that never happened.
 
-Its job is to own the full harness loop from the top of the funnel down:
-1. **Spawn and steer writer agents** (across vendor CLIs such as Claude Code, Codex, Antigravity (`agy`), or local-model runners) with explicit task scope, repository invariants, and negative memory (what not to do or re-propose).
-2. **Isolate execution** inside dedicated git worktrees and an enforceable sandbox boundary so writer agents cannot trample active branches, leak secrets, or mutate git hooks and CI rules unnoticed.
-3. **Enforce deterministic checks first** (tests, linters, architecture conformance tests, dead-code and snapshot checks) without spending model tokens on things a compiler or script can verify.
-4. **Run repo-aware, cross-vendor review** using a separate identity and vendor from the writer, with read-only access to the repository so cross-file wiring, callers, interfaces, and invariants are actually visible.
-5. **Close the loop with backpressure** — feeding concrete test or review failures back to the writer up to a strict retry/stopping cap, failing closed when a reviewer errors out, and throttling new work to human review capacity.
+## Today
 
-See [prior-art.md](prior-art.md) for the five external harnesses informing the architecture.
+A person supplies a task, repository rules and path scope. `sluice` provisions a Git worktree, steers a writer CLI, checks the resulting changes against `FileMask` and commits accepted edits. Repository checks run before a read-only, repo-aware reviewer from a different vendor by default. Failures feed a bounded repair loop, and three things spend an attempt: a check that ran and failed, a writer or check that ran out of time, and a reviewer `revise` with a verified blocking finding. A command that could not start halts with exit `2`, and `sluice status` says which stage failed and why. `needs_human` means the floor passed and the reviewer approved with no kept blocking findings; the person still decides whether to merge.
+
+The execution boundary and citation checks serve different purposes. The former constrains a process. The latter checks that a finding refers to real source. Neither proves that a reviewer noticed a broken caller or an unmet requirement.
+
+## Before parallel work
+
+Establish a green base before spending writer tokens, keep per-attempt transcripts, and reconcile interrupted work before repeating it. Measure reviewer performance against known defects and clean controls. Reserve human review capacity before dispatching parallel workers.
+
+See the [current design and roadmap](design.md), [evaluation and recovery contract](evaluation.md), and [lessons from other harnesses](prior-art.md).

@@ -26,16 +26,71 @@ func (s RunStatus) IsTerminalForRun() bool {
 type HaltKind string
 
 const (
-	HaltCode  HaltKind = "code"  // maps to CLI exit 1 (verify/review exhausted, mask violation, empty diff)
-	HaltInfra HaltKind = "infra" // maps to CLI exit 2 (CLI binary error, timeout, malformed reviewer JSON)
+	HaltCode  HaltKind = "code"  // maps to CLI exit 1 (attempts used up, mask violation, empty diff)
+	HaltInfra HaltKind = "infra" // maps to CLI exit 2 (CLI binary error, reviewer timeout, malformed reviewer JSON)
 )
+
+// HaltCategory says what kind of failure stopped a run in [StatusHalted], so
+// an operator can tell whether to change the code, fix the environment, or
+// decide about spending more attempts.
+type HaltCategory string
+
+const (
+	HaltWorkspace    HaltCategory = "workspace"       // a git or worktree operation failed
+	HaltPrerequisite HaltCategory = "prerequisite"    // no process was started: a missing login or sandbox, invalid config, or a failure preparing the environment
+	HaltNotStarted   HaltCategory = "not_started"     // a process was attempted but the command itself never ran
+	HaltAgentFailed  HaltCategory = "agent_failed"    // an agent CLI ran and exited non-zero or was killed
+	HaltBadVerdict   HaltCategory = "invalid_verdict" // the reviewer's output was not a usable verdict
+	HaltScope        HaltCategory = "scope"           // a turn changed paths outside its FileMask
+	HaltNoChange     HaltCategory = "no_change"       // a writer turn left the checkpoint unchanged
+	HaltBudget       HaltCategory = "budget"          // [Config.MaxAttempts] was used up
+)
+
+// ExecOutcome is how a process sluice started for a turn or check ended.
+type ExecOutcome string
+
+const (
+	ExecSetupFailed ExecOutcome = "setup_failed"      // the execution environment failed before the command ran
+	ExecStartFailed ExecOutcome = "start_failed"      // the environment was ready but the command could not start in it
+	ExecExited      ExecOutcome = "exited"            // the command ran to its own end, including death by a signal
+	ExecDeadline    ExecOutcome = "deadline_exceeded" // the deadline passed and the process group was killed
+	ExecCanceled    ExecOutcome = "canceled"          // the operator canceled and the process group was killed
+)
+
+// Execution records what happened to one process sluice started. It never
+// holds the process's output or environment.
+type Execution struct {
+	Mode    string `json:"mode"`              // "confined" or "unconfined"
+	Backend string `json:"backend,omitempty"` // sandbox wrapper of a confined run: "sandbox-exec" or "bwrap"
+	// Started is true only when the command itself began running, as opposed
+	// to a sandbox wrapper or other setup that failed first.
+	Started  bool        `json:"started"`
+	Outcome  ExecOutcome `json:"outcome"`
+	ExitCode *int        `json:"exit_code,omitempty"` // set only when Outcome is [ExecExited]
+	// DurationMS covers setup as well as the command, in milliseconds.
+	DurationMS int64 `json:"duration_ms"`
+	// Reason is sluice's explanation for a signal death or any Outcome other
+	// than [ExecExited].
+	Reason string `json:"reason,omitempty"`
+}
+
+// TurnRecord records one writer or reviewer turn the engine asked for.
+type TurnRecord struct {
+	Vendor string `json:"vendor"`
+	Model  string `json:"model"`
+	// Execution is nil when the adapter refused before starting a process,
+	// for example for a missing login.
+	Execution *Execution `json:"execution,omitempty"`
+}
 
 // CommandResult records the exit status and timing of one verify command.
 type CommandResult struct {
 	Argv       []string `json:"argv"`
-	ExitCode   int      `json:"exit_code"`
+	ExitCode   int      `json:"exit_code"` // -1 when the command did not run to its own end
 	DurationMS int64    `json:"duration_ms"`
 	TimedOut   bool     `json:"timed_out,omitempty"`
+	// Execution is nil only in records written before schema 2.
+	Execution *Execution `json:"execution,omitempty"`
 }
 
 // VerifyResult records the deterministic verification floor outcome for one attempt.
@@ -43,6 +98,9 @@ type VerifyResult struct {
 	Green      bool            `json:"green"`
 	Commands   []CommandResult `json:"commands"`
 	OutputTail string          `json:"output_tail,omitempty"`
+	// NotChecked names verification layers that did not run, such as the
+	// kernel sandbox. The engine copies them into [Run.NotChecked].
+	NotChecked []string `json:"-"`
 }
 
 // DropReason names why a reviewer finding failed worktree citation verification.
@@ -73,24 +131,49 @@ type ReviewResult struct {
 // AttemptRecord captures the checkpoint and verification outcomes of one
 // write-verify-review cycle inside a [Run].
 type AttemptRecord struct {
-	Number         int           `json:"number"`
-	CommitSHA      string        `json:"commit_sha,omitempty"`
-	ChangedFiles   []string      `json:"changed_files,omitempty"`
-	MaskViolations []string      `json:"mask_violations,omitempty"`
+	Number         int      `json:"number"`
+	CommitSHA      string   `json:"commit_sha,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	MaskViolations []string `json:"mask_violations,omitempty"`
+	// WriterTimedOut is true when the writer started and was killed at
+	// [Config.TurnTimeoutSec]. Its partial edits were discarded and the
+	// attempt has no checkpoint.
+	WriterTimedOut bool          `json:"writer_timed_out,omitempty"`
+	Writer         *TurnRecord   `json:"writer,omitempty"`
 	Verify         *VerifyResult `json:"verify,omitempty"`
+	Reviewer       *TurnRecord   `json:"reviewer,omitempty"`
 	Review         *ReviewResult `json:"review,omitempty"`
 }
+
+// PriorHalt is what a run recorded when it stopped, kept after a resume moved
+// it on.
+type PriorHalt struct {
+	Stage    RunStatus    `json:"stage"`
+	Category HaltCategory `json:"category,omitempty"`
+	Reason   string       `json:"reason"`
+	// Attempt is the current attempt as it stood at the halt; nil when the run
+	// had not started one. A resumed stage may replace the live record.
+	Attempt *AttemptRecord `json:"attempt,omitempty"`
+}
+
+// CurrentSchemaVersion is the [Run.SchemaVersion] every newly written run.json
+// carries. Readers dispatch on it, so a change to the persisted shape that an
+// older reader would misread or reject must raise it.
+const CurrentSchemaVersion = 2
 
 // Run is the canonical persisted state of one orchestrated task, written
 // atomically to run.json after every state transition.
 type Run struct {
-	SchemaVersion int             `json:"schema_version"` // 1
+	// SchemaVersion names the persisted shape of this record; new runs get
+	// [CurrentSchemaVersion].
+	SchemaVersion int             `json:"schema_version"`
 	ID            string          `json:"id"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
 	Status        RunStatus       `json:"status"`
 	LastStage     RunStatus       `json:"last_stage,omitempty"` // stage active when StatusHalted occurred (for Resume)
 	HaltKind      HaltKind        `json:"halt_kind,omitempty"`
+	HaltCategory  HaltCategory    `json:"halt_category,omitempty"`
 	HaltReason    string          `json:"halt_reason,omitempty"`
 	Config        Config          `json:"config"`
 	Task          Task            `json:"task"`
@@ -101,4 +184,6 @@ type Run struct {
 	Attempt       int             `json:"attempt"`
 	Attempts      []AttemptRecord `json:"attempts"`
 	NotChecked    []string        `json:"not_checked"` // initialized to []string{} so JSON encodes [] rather than null
+	// PriorHalts holds one entry per resume, oldest first.
+	PriorHalts []PriorHalt `json:"prior_halts,omitempty"`
 }

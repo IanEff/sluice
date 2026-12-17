@@ -283,8 +283,12 @@ func (m *memStore) List(_ context.Context) ([]orchestrator.Run, error) {
 }
 
 type stubWorkspace struct {
-	files        fstest.MapFS
-	commits      int
+	files   fstest.MapFS
+	commits int
+	// noChange lists writer turns (1-based, counting every writer
+	// FinalizeTurn) that leave the worktree as they found it.
+	noChange     map[int]bool
+	writerTurns  int
 	violations   map[int][]string
 	keptFindings [][]orchestrator.Finding
 	verifyCalls  int
@@ -304,6 +308,13 @@ func (w *stubWorkspace) ResetTo(_ context.Context, _, _ string) error {
 
 func (w *stubWorkspace) FinalizeTurn(_ context.Context, _ string, _ orchestrator.FileMask, commitMsg string) (string, []string, []string, error) {
 	if commitMsg == "" {
+		return fmt.Sprintf("commit-%d", w.commits), nil, nil, nil
+	}
+	w.writerTurns++
+	if w.noChange[w.writerTurns] {
+		if w.commits == 0 {
+			return "base-sha", nil, nil, nil
+		}
 		return fmt.Sprintf("commit-%d", w.commits), nil, nil, nil
 	}
 	next := w.commits + 1
@@ -329,10 +340,22 @@ func (w *stubWorkspace) Remove(_ context.Context, _ string, _ bool, _ string) er
 
 type stubVerifier struct {
 	results []orchestrator.VerifyResult
-	calls   int
+	// errs, indexed by call, are returned when non-nil, together with the
+	// result at the same index as the partial floor.
+	errs  []error
+	calls int
+	specs []orchestrator.VerifySpec
 }
 
-func (v *stubVerifier) RunFloor(_ context.Context, _ string, _ [][]string, _ time.Duration) (orchestrator.VerifyResult, error) {
+func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
+	v.specs = append(v.specs, spec)
+	if i := len(v.specs) - 1; i < len(v.errs) && v.errs[i] != nil {
+		var partial orchestrator.VerifyResult
+		if i < len(v.results) {
+			partial = v.results[i]
+		}
+		return partial, v.errs[i]
+	}
 	if v.calls >= len(v.results) {
 		return orchestrator.VerifyResult{Green: true}, nil
 	}
@@ -344,11 +367,34 @@ func (v *stubVerifier) RunFloor(_ context.Context, _ string, _ [][]string, _ tim
 type stubAgents struct {
 	reviewOutputs []string
 	reviewCalls   int
+	// writerErrs, indexed by writer call, are returned when non-nil.
+	writerErrs []error
+	// writerOutputs, indexed by writer call, replace the default success.
+	writerOutputs []orchestrator.TurnOutput
+	writerCalls   int
+	// reviewErr, when non-nil, is returned for every reviewer call along with
+	// reviewExec.
+	reviewErr  error
+	reviewExec *orchestrator.Execution
+	specs      []orchestrator.TurnSpec
 }
 
 func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
+	a.specs = append(a.specs, spec)
 	if spec.Role == orchestrator.RoleWriter {
+		i := a.writerCalls
+		a.writerCalls++
+		if i < len(a.writerErrs) && a.writerErrs[i] != nil {
+			return orchestrator.TurnOutput{}, a.writerErrs[i]
+		}
+		if i < len(a.writerOutputs) {
+			return a.writerOutputs[i], nil
+		}
 		return orchestrator.TurnOutput{ExitCode: 0, DurationMS: 10}, nil
+	}
+	if a.reviewErr != nil {
+		a.reviewCalls++
+		return orchestrator.TurnOutput{Execution: a.reviewExec}, a.reviewErr
 	}
 	var out string
 	if a.reviewCalls < len(a.reviewOutputs) {
@@ -356,4 +402,59 @@ func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orch
 	}
 	a.reviewCalls++
 	return orchestrator.TurnOutput{Stdout: out, ExitCode: 0, DurationMS: 12}, nil
+}
+
+func TestEngineSandboxRequirement(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		allowUnsandboxed bool
+		wantRequire      bool
+	}{
+		"StartNew when allow_unsandboxed is unset requires the kernel sandbox for every turn and the verify floor": {
+			allowUnsandboxed: false,
+			wantRequire:      true,
+		},
+		"StartNew when allow_unsandboxed is true lets turns and the verify floor run unconfined": {
+			allowUnsandboxed: true,
+			wantRequire:      false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			verifier := &stubVerifier{results: []orchestrator.VerifyResult{
+				{Green: true, NotChecked: []string{"verify-sandbox-note"}},
+			}}
+			agents := &stubAgents{reviewOutputs: []string{`{"verdict":"approve","findings":[],"not_checked":[]}`}}
+			eng := &orchestrator.Engine{
+				Store:     newMemStore(),
+				Workspace: &stubWorkspace{files: fstest.MapFS{"AGENTS.md": {Data: []byte("# Rules\n")}}},
+				Verifier:  verifier,
+				Agents:    agents,
+			}
+			cfg := validTestConfig()
+			cfg.AllowUnsandboxed = tc.allowUnsandboxed
+
+			got, err := eng.StartNew(context.Background(), cfg, validTestTask("sandboxed"))
+			if err != nil {
+				t.Fatalf("StartNew() unexpected err: %v", err)
+			}
+			if len(agents.specs) != 2 || len(verifier.specs) != 1 {
+				t.Fatalf("got %d turns and %d verify runs, want 2 and 1", len(agents.specs), len(verifier.specs))
+			}
+			for _, spec := range agents.specs {
+				if spec.RequireKernelSandbox != tc.wantRequire {
+					t.Errorf("%s TurnSpec.RequireKernelSandbox = %v, want %v", spec.Role, spec.RequireKernelSandbox, tc.wantRequire)
+				}
+			}
+			if verifier.specs[0].RequireKernelSandbox != tc.wantRequire {
+				t.Errorf("VerifySpec.RequireKernelSandbox = %v, want %v", verifier.specs[0].RequireKernelSandbox, tc.wantRequire)
+			}
+			if !slices.Contains(got.NotChecked, "verify-sandbox-note") {
+				t.Errorf("Run.NotChecked = %q, want it to include the verify floor note", got.NotChecked)
+			}
+		})
+	}
 }

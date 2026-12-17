@@ -5,15 +5,17 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
+	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
+	"github.com/ianeff/sluice/internal/sandbox"
 	"github.com/ianeff/sluice/internal/verify"
 )
 
@@ -22,7 +24,7 @@ var _ orchestrator.Verifier = (*verify.Floor)(nil)
 func TestFloorRunFloor_Success(t *testing.T) {
 	t.Parallel()
 
-	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS")
+	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS", "Execution")
 
 	t.Run("RunFloor when all commands exit zero runs in worktreeDir and captures stdout and stderr", func(t *testing.T) {
 		t.Parallel()
@@ -37,13 +39,14 @@ func TestFloorRunFloor_Success(t *testing.T) {
 			{"sh", "-c", "printf 'err\n' >&2"},
 		}
 
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 5*time.Second)
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: true,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      true,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: 0},
 				{Argv: cmds[1], ExitCode: 0},
@@ -64,13 +67,14 @@ func TestFloorRunFloor_Success(t *testing.T) {
 			{"sh", "-c", "touch should-not-exist"},
 		}
 
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 5*time.Second)
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: false,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      false,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: 7},
 			},
@@ -88,13 +92,13 @@ func TestFloorRunFloor_Success(t *testing.T) {
 	t.Run("RunFloor when combined output exceeds TailBytes retains only the trailing bytes", func(t *testing.T) {
 		t.Parallel()
 
-		floor := &verify.Floor{TailBytes: 10}
+		floor := &verify.Floor{TailBytes: 10, Exec: newHost(t, nil)}
 		cmds := [][]string{
 			{"sh", "-c", "printf '0123456789abcdef'"},
 			{"sh", "-c", "printf 'XYZ'"},
 		}
 
-		got, err := floor.RunFloor(t.Context(), t.TempDir(), cmds, 5*time.Second)
+		got, err := floor.RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
@@ -114,18 +118,21 @@ func TestFloorRunFloor_Success(t *testing.T) {
 		}
 
 		start := time.Now()
-		got, err := verify.New().RunFloor(t.Context(), dir, cmds, 100*time.Millisecond)
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: dir, Commands: cmds, Timeout: time.Second})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunFloor() unexpected err: %v", err)
 		}
 
-		if elapsed >= time.Second {
-			t.Errorf("RunFloor() took %s, want < 1s (process group leak)", elapsed)
+		// The background sleep runs 30s; finishing well inside that proves
+		// the whole process group was killed at the 1s deadline.
+		if elapsed >= 5*time.Second {
+			t.Errorf("RunFloor() took %s, want < 5s (process group leak)", elapsed)
 		}
 
 		want := orchestrator.VerifyResult{
-			Green: false,
+			NotChecked: []string{verify.UnconfinedNote},
+			Green:      false,
 			Commands: []orchestrator.CommandResult{
 				{Argv: cmds[0], ExitCode: -1, TimedOut: true},
 			},
@@ -179,11 +186,11 @@ func TestFloorRunFloor_Error(t *testing.T) {
 			timeout: 0,
 			wantErr: orchestrator.ErrInvalidConfig,
 		},
-		"RunFloor when executable does not exist returns exec.ErrNotFound": {
+		"RunFloor when executable does not exist returns ErrCheckNotRun": {
 			ctx:     t.Context(),
 			cmds:    [][]string{{"sluice-nonexistent-binary-xyz"}},
 			timeout: time.Second,
-			wantErr: exec.ErrNotFound,
+			wantErr: verify.ErrCheckNotRun,
 		},
 	}
 
@@ -191,7 +198,7 @@ func TestFloorRunFloor_Error(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := verify.New().RunFloor(tc.ctx, t.TempDir(), tc.cmds, tc.timeout)
+			_, err := verify.New(newHost(t, nil)).RunFloor(tc.ctx, orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: tc.cmds, Timeout: tc.timeout})
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("RunFloor() err = %v, want %v", err, tc.wantErr)
 			}
@@ -205,9 +212,226 @@ func TestFloorRunFloor_Error(t *testing.T) {
 		time.AfterFunc(80*time.Millisecond, cancelMidRun)
 
 		cmds := [][]string{{"sh", "-c", "sleep 30 & wait"}}
-		_, err := verify.New().RunFloor(ctx, t.TempDir(), cmds, 5*time.Second)
+		_, err := verify.New(newHost(t, nil)).RunFloor(ctx, orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("RunFloor() err = %v, want %v", err, context.Canceled)
+		}
+	})
+}
+
+func TestFloorRunFloor_Confinement(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-leak")
+	t.Setenv("GITHUB_TOKEN", "ghp-leak")
+
+	t.Run("RunFloor when sandbox is available confines every command read-only with loopback-only network and a scratch HOME", func(t *testing.T) {
+		rec := newRecordingExecutor(t)
+		dir := t.TempDir()
+		cmds := [][]string{
+			{"sh", "-c", `printf 'home=%s ssh=%s ant=%s gh=%s\n' "$HOME" "${SSH_AUTH_SOCK:-}" "${ANTHROPIC_API_KEY:-}" "${GITHUB_TOKEN:-}"`},
+			{"true"},
+		}
+		got, err := verify.New(rec).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: dir, Commands: cmds, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+		})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if !got.Green || len(got.NotChecked) != 0 {
+			t.Fatalf("RunFloor() Green = %v, NotChecked = %q; want green with nothing unchecked", got.Green, got.NotChecked)
+		}
+		policies := rec.policies()
+		if len(policies) != 2 {
+			t.Fatalf("Run called %d times, want once per command (2)", len(policies))
+		}
+		p := policies[0]
+		if p.Network || len(p.WritablePaths) != 1 || len(p.HiddenPaths) == 0 {
+			t.Errorf("policy = %+v, want no network, only scratch writable, hidden credential paths", p)
+		}
+		scratchRoot := p.WritablePaths[0]
+		if want := "home=" + filepath.Join(scratchRoot, "home") + " ssh= ant= gh=\n"; got.OutputTail != want {
+			t.Errorf("OutputTail = %q, want %q", got.OutputTail, want)
+		}
+		if _, err := os.Stat(scratchRoot); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("scratch %q not removed after RunFloor: err=%v", scratchRoot, err)
+		}
+	})
+
+	t.Run("RunFloor when sandbox is unavailable and not required runs unconfined with a scrubbed environment", func(t *testing.T) {
+		cmds := [][]string{{"sh", "-c", `printf 'ssh=%s ant=%s\n' "${SSH_AUTH_SOCK:-}" "${ANTHROPIC_API_KEY:-}"`}}
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if got.OutputTail != "ssh= ant=\n" {
+			t.Errorf("OutputTail = %q, want credentials stripped", got.OutputTail)
+		}
+		if diff := cmp.Diff([]string{verify.UnconfinedNote}, got.NotChecked); diff != "" {
+			t.Errorf("NotChecked mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("RunFloor when sandbox is unavailable and required fails before running any command", func(t *testing.T) {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "ran")
+		_, err := verify.New(newHost(t, sandbox.New(sandbox.BackendNone, ""))).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: dir, Commands: [][]string{{"touch", marker}}, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+		})
+		if !errors.Is(err, orchestrator.ErrInvalidConfig) || !errors.Is(err, executor.ErrSandboxRequired) {
+			t.Errorf("RunFloor() err = %v, want ErrInvalidConfig wrapping executor.ErrSandboxRequired", err)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("verify command ran despite missing sandbox: stat err=%v", statErr)
+		}
+	})
+}
+
+// TestFloorRunFloor_KernelSandbox runs verify commands under the real host
+// sandbox and skips when none can start in this process.
+func TestFloorRunFloor_KernelSandbox(t *testing.T) {
+	sb := sandbox.Detect()
+	if !sb.Available() {
+		t.Skip("host kernel sandbox unavailable in this process")
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "id_ed25519"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	cases := map[string][]string{
+		"RunFloor when confined blocks writer-produced code from modifying the worktree": {"sh", "-c", "echo x > tampered.txt"},
+		"RunFloor when confined blocks reading credentials under the operator HOME":      {"cat", filepath.Join(home, ".ssh", "id_ed25519")},
+	}
+	for name, argv := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := verify.New(newHost(t, sb)).RunFloor(t.Context(), orchestrator.VerifySpec{
+				WorktreeDir: t.TempDir(), Commands: [][]string{argv}, Timeout: 10 * time.Second, RequireKernelSandbox: true,
+			})
+			if err != nil {
+				t.Fatalf("RunFloor() unexpected err: %v", err)
+			}
+			if got.Green {
+				t.Errorf("RunFloor() Green = true, want the kernel sandbox to fail the command; output: %q", got.OutputTail)
+			}
+		})
+	}
+}
+
+// TestFloorRunFloor_NotRun pins the difference between a failed check and a
+// check that never ran: only the first may send the writer back to repair.
+func TestFloorRunFloor_NotRun(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]executor.Outcome{
+		"RunFloor when the sandbox wrapper exits 71 during setup returns ErrCheckNotRun instead of a red check": {
+			Mode: executor.Confined, Phase: executor.SetupFailed, ExitCode: -1, Reason: "sandbox wrapper exited (exit status 71) before starting the command",
+		},
+		"RunFloor when the command cannot be found inside the sandbox returns ErrCheckNotRun": {
+			Mode: executor.Confined, Phase: executor.StartFailed, ExitCode: -1, Reason: "executable not found",
+		},
+		"RunFloor when the deadline passes before the command starts returns ErrCheckNotRun instead of a timeout": {
+			Mode: executor.Confined, Phase: executor.DeadlineExceeded, ExitCode: -1, Reason: "deadline exceeded before the command started",
+		},
+	}
+	for name, outcome := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rec := newRecordingExecutor(t)
+			rec.script = &outcome
+			_, err := verify.New(rec).RunFloor(t.Context(), orchestrator.VerifySpec{
+				WorktreeDir: t.TempDir(), Commands: [][]string{{"go", "test", "./..."}}, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+			})
+			if !errors.Is(err, verify.ErrCheckNotRun) {
+				t.Errorf("RunFloor() err = %v, want ErrCheckNotRun", err)
+			}
+		})
+	}
+
+	t.Run("RunFloor when a command exits 71 on its own reports a red check, not an error", func(t *testing.T) {
+		t.Parallel()
+		rec := newRecordingExecutor(t)
+		rec.script = &executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 71}
+		got, err := verify.New(rec).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: t.TempDir(), Commands: [][]string{{"go", "test", "./..."}}, Timeout: 5 * time.Second, RequireKernelSandbox: true,
+		})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if got.Green || len(got.Commands) != 1 || got.Commands[0].ExitCode != 71 {
+			t.Errorf("RunFloor() = %+v, want one red check with exit code 71", got)
+		}
+	})
+}
+
+// TestFloorRunFloor_Evidence pins what a floor result keeps about execution,
+// including when a later command never starts after an earlier one ran.
+func TestFloorRunFloor_Evidence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RunFloor when the second command cannot start returns both commands with their execution facts and ErrCheckNotRun", func(t *testing.T) {
+		t.Parallel()
+		cmds := [][]string{{"true"}, {"sluice-nonexistent-binary-xyz"}}
+		got, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: t.TempDir(), Commands: cmds, Timeout: 5 * time.Second,
+		})
+		if !errors.Is(err, verify.ErrCheckNotRun) {
+			t.Fatalf("RunFloor() err = %v, want ErrCheckNotRun", err)
+		}
+		zero := 0
+		want := []orchestrator.CommandResult{
+			{Argv: cmds[0], ExitCode: 0, Execution: &orchestrator.Execution{
+				Mode: "unconfined", Started: true, Outcome: orchestrator.ExecExited, ExitCode: &zero,
+			}},
+			{Argv: cmds[1], ExitCode: -1, Execution: &orchestrator.Execution{
+				Mode: "unconfined", Started: false, Outcome: orchestrator.ExecStartFailed,
+			}},
+		}
+		ignore := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS")
+		ignoreExec := cmpopts.IgnoreFields(orchestrator.Execution{}, "DurationMS", "Reason")
+		if diff := cmp.Diff(want, got.Commands, ignore, ignoreExec); diff != "" {
+			t.Errorf("RunFloor() commands mismatch (-want +got):\n%s", diff)
+		}
+		if got.Green {
+			t.Error("RunFloor() Green = true for a floor whose second command never started")
+		}
+		if reason := got.Commands[1].Execution.Reason; !strings.Contains(reason, "not found") {
+			t.Errorf("not-started reason = %q, want it to say the executable was not found", reason)
+		}
+	})
+}
+
+// sequenceExecutor replays one scripted outcome per command.
+type sequenceExecutor struct{ outcomes []executor.Outcome }
+
+func (s *sequenceExecutor) Mode(bool) (executor.Mode, error) { return executor.Unconfined, nil }
+
+func (s *sequenceExecutor) Run(context.Context, executor.Request) executor.Outcome {
+	out := s.outcomes[0]
+	s.outcomes = s.outcomes[1:]
+	return out
+}
+
+func TestFloorRunFloor_SharedDeadline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RunFloor when earlier commands used up the deadline reports a timed out check", func(t *testing.T) {
+		t.Parallel()
+		x := &sequenceExecutor{outcomes: []executor.Outcome{
+			{Phase: executor.Exited, Started: true},
+			{Phase: executor.DeadlineExceeded, ExitCode: -1},
+		}}
+		got, err := verify.New(x).RunFloor(t.Context(), orchestrator.VerifySpec{
+			WorktreeDir: t.TempDir(), Commands: [][]string{{"one"}, {"two"}}, Timeout: time.Minute,
+		})
+		if err != nil {
+			t.Fatalf("RunFloor() unexpected err: %v", err)
+		}
+		if got.Green || len(got.Commands) != 2 || !got.Commands[1].TimedOut {
+			t.Errorf("RunFloor() = %+v, want a red floor whose second command timed out", got)
 		}
 	})
 }

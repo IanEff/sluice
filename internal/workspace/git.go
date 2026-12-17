@@ -89,7 +89,8 @@ func (g *Git) OpenDirFS(worktreeDir string) (fs.FS, error) {
 	return os.DirFS(worktreeDir), nil
 }
 
-// ResetTo hard-resets worktreeDir to sha and deletes untracked files and directories.
+// ResetTo hard-resets worktreeDir to sha and deletes untracked files and
+// directories, including ones matched by .gitignore.
 func (g *Git) ResetTo(ctx context.Context, worktreeDir, sha string) error {
 	if strings.TrimSpace(sha) == "" || strings.HasPrefix(sha, "-") {
 		return errors.New("invalid commit sha")
@@ -97,13 +98,16 @@ func (g *Git) ResetTo(ctx context.Context, worktreeDir, sha string) error {
 	if _, err := runGit(ctx, worktreeDir, "reset", "--hard", sha); err != nil {
 		return err
 	}
-	_, err := runGit(ctx, worktreeDir, "clean", "-fd")
+	_, err := runGit(ctx, worktreeDir, "clean", "-fdx")
 	return err
 }
 
 // FinalizeTurn checks every touched path in worktreeDir against mask. Any violation
 // wipes all mutations back to HEAD; otherwise, when commitMsg is non-empty, all
 // changes are committed as a checkpoint without invoking repository hooks.
+// Files matched by .gitignore are invisible to the mask check, so they are
+// deleted in every case — an ignored go.work or .envrc left by the agent could
+// otherwise steer the verify floor or the next turn.
 func (g *Git) FinalizeTurn(ctx context.Context, worktreeDir string, mask orchestrator.FileMask, commitMsg string) (newSHA string, changed, violations []string, err error) {
 	headSHA, err := runGit(ctx, worktreeDir, "rev-parse", "HEAD")
 	if err != nil {
@@ -116,6 +120,9 @@ func (g *Git) FinalizeTurn(ctx context.Context, worktreeDir string, mask orchest
 	}
 	touched, err := parsePorcelainZ(raw)
 	if err != nil {
+		return "", nil, nil, err
+	}
+	if _, err := runGit(ctx, worktreeDir, "clean", "-fdX"); err != nil {
 		return "", nil, nil, err
 	}
 	if len(touched) == 0 {

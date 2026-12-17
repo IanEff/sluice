@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "legacy-required",
+  "created_at": "2026-12-10T09:00:00Z",
+  "updated_at": "2026-12-10T09:05:00Z",
+  "status": "halted",
+  "last_stage": "verifying",
+  "halt_kind": "infra",
+  "halt_reason": "exec \"go\": executable file not found in $PATH",
+  "config": {
+    "base_branch": "main",
+    "verify": [["go", "test", "./..."]],
+    "writer": {"vendor": "codex", "model": "gpt-5.1-codex"},
+    "reviewer": {"vendor": "claude", "model": "claude-sonnet-4-6"},
+    "require_kernel_sandbox": true,
+    "steering_files": ["AGENTS.md", "docs/rejected.md"],
+    "protected_paths": [".git/**", ".github/**", "sluice.toml"],
+    "max_attempts": 2,
+    "max_needs_human": 2,
+    "turn_timeout_sec": 600
+  },
+  "task": {
+    "id": "legacy-required",
+    "goal": "Fix the off-by-one in Add.",
+    "allowed_paths": ["calc.go"]
+  },
+  "branch": "sluice/legacy-required",
+  "worktree_dir": "/repo/.git/sluice/worktrees/legacy-required",
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "attempt": 1,
+  "attempts": [
+    {
+      "number": 1,
+      "commit_sha": "2222222222222222222222222222222222222222",
+      "changed_files": ["calc.go"]
+    }
+  ],
+  "not_checked": []
+}

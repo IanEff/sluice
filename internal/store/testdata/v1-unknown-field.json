@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "unknown-field",
+  "created_at": "2026-12-16T08:00:00Z",
+  "updated_at": "2026-12-16T08:00:00Z",
+  "status": "queued",
+  "config": {
+    "base_branch": "main",
+    "verify": [["go", "test", "./..."]],
+    "writer": {"vendor": "codex", "model": "gpt-5.1-codex"},
+    "reviewer": {"vendor": "claude", "model": "claude-sonnet-4-6"},
+    "steering_files": ["AGENTS.md"],
+    "protected_paths": [".git/**"],
+    "max_attempts": 2,
+    "max_needs_human": 2,
+    "turn_timeout_sec": 600,
+    "sandbox_profile": "strict"
+  },
+  "task": {"id": "unknown-field", "goal": "Anything.", "allowed_paths": ["**"]},
+  "branch": "",
+  "worktree_dir": "",
+  "base_sha": "",
+  "head_sha": "",
+  "attempt": 0,
+  "attempts": null,
+  "not_checked": []
+}

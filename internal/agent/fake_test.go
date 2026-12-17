@@ -32,7 +32,7 @@ func writeScript(t *testing.T, body string) string {
 func TestRouterInvoke_Success(t *testing.T) {
 	t.Parallel()
 
-	ignoreDuration := cmpopts.IgnoreFields(orchestrator.TurnOutput{}, "DurationMS")
+	ignoreDuration := cmpopts.IgnoreFields(orchestrator.TurnOutput{}, "DurationMS", "Execution.DurationMS")
 
 	t.Run("Invoke when fake script runs in worktree passes stdin prompt and SLUICE env vars", func(t *testing.T) {
 		t.Parallel()
@@ -52,15 +52,17 @@ printf 'warn-line' >&2
 			Timeout:     5 * time.Second,
 		}
 
-		got, err := agent.NewRouter().Invoke(t.Context(), spec)
+		got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), spec)
 		if err != nil {
 			t.Fatalf("Invoke() unexpected err: %v", err)
 		}
 
+		exitZero := 0
 		want := orchestrator.TurnOutput{
-			Stdout:   "role=writer attempt=2 model=fake-v1\n",
-			Stderr:   "warn-line",
-			ExitCode: 0,
+			Stdout:    "role=writer attempt=2 model=fake-v1\n",
+			Stderr:    "warn-line",
+			ExitCode:  0,
+			Execution: &orchestrator.Execution{Mode: "unconfined", Started: true, Outcome: orchestrator.ExecExited, ExitCode: &exitZero},
 		}
 		if diff := cmp.Diff(want, got, ignoreDuration); diff != "" {
 			t.Errorf("Invoke() mismatch (-want +got):\n%s", diff)
@@ -82,7 +84,7 @@ printf 'warn-line' >&2
 printf 'agent error' >&2
 exit 3
 `)
-		got, err := agent.NewRouter().Invoke(t.Context(), orchestrator.TurnSpec{
+		got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), orchestrator.TurnSpec{
 			Role:        orchestrator.RoleReviewer,
 			Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: script},
 			WorktreeDir: t.TempDir(),
@@ -137,7 +139,7 @@ func TestRouterInvoke_Error(t *testing.T) {
 			spec: orchestrator.TurnSpec{
 				Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: hangScript},
 				WorktreeDir: t.TempDir(),
-				Timeout:     100 * time.Millisecond,
+				Timeout:     2 * time.Second,
 			},
 			wantErr: context.DeadlineExceeded,
 		},
@@ -148,12 +150,12 @@ func TestRouterInvoke_Error(t *testing.T) {
 			t.Parallel()
 
 			start := time.Now()
-			_, err := agent.NewRouter().Invoke(tc.ctx, tc.spec)
+			_, err := agent.NewRouter(newHost(t, nil)).Invoke(tc.ctx, tc.spec)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("Invoke() err = %v, want %v", err, tc.wantErr)
 			}
-			if time.Since(start) >= time.Second {
-				t.Errorf("Invoke() took >= 1s (process group leak)")
+			if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
+				t.Errorf("Invoke() took %s (process group leak)", elapsed)
 			}
 		})
 	}

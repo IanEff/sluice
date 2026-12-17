@@ -23,7 +23,7 @@ func TestStoreSaveLoad_Success(t *testing.T) {
 	updated := created.Add(2 * time.Minute)
 
 	richRun := orchestrator.Run{
-		SchemaVersion: 1,
+		SchemaVersion: orchestrator.CurrentSchemaVersion,
 		ID:            "add-store",
 		CreatedAt:     created,
 		UpdatedAt:     updated,
@@ -108,7 +108,7 @@ func TestStoreSaveLoad_Success(t *testing.T) {
 	t.Run("Save when called twice for same ID overwrites prior state atomically", func(t *testing.T) {
 		s := store.New(t.TempDir())
 		initial := orchestrator.Run{
-			SchemaVersion: 1,
+			SchemaVersion: orchestrator.CurrentSchemaVersion,
 			ID:            "retry-run",
 			CreatedAt:     created,
 			UpdatedAt:     created,
@@ -299,7 +299,7 @@ func TestStoreList_Success(t *testing.T) {
 
 	makeRun := func(id string, created time.Time) orchestrator.Run {
 		return orchestrator.Run{
-			SchemaVersion: 1,
+			SchemaVersion: orchestrator.CurrentSchemaVersion,
 			ID:            id,
 			CreatedAt:     created,
 			UpdatedAt:     created,

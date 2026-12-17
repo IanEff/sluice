@@ -2,9 +2,16 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"time"
 )
+
+// ErrTurnTimedOut is wrapped by a [VendorCLI] error when the turn started and
+// was killed at [TurnSpec.Timeout]. The engine spends a repair attempt on a
+// writer that times out; any other Invoke error halts the run as
+// [HaltInfra].
+var ErrTurnTimedOut = errors.New("agent turn timed out")
 
 type TurnRole string
 
@@ -14,13 +21,15 @@ const (
 )
 
 type TurnSpec struct {
-	Role                 TurnRole
-	Pin                  AgentPin
-	WorktreeDir          string
-	Attempt              int
-	Prompt               string
-	Mask                 FileMask
-	Timeout              time.Duration
+	Role        TurnRole
+	Pin         AgentPin
+	WorktreeDir string
+	Attempt     int
+	Prompt      string
+	Mask        FileMask
+	Timeout     time.Duration
+	// RequireKernelSandbox makes a live vendor turn fail before launch when
+	// the host has no OS kernel sandbox, instead of running unconfined.
 	RequireKernelSandbox bool
 }
 
@@ -30,6 +39,10 @@ type TurnOutput struct {
 	ExitCode   int
 	DurationMS int64
 	NotChecked []string
+	// Execution describes the process the adapter started. A [VendorCLI]
+	// returns it alongside a non-nil error too, and leaves it nil only when
+	// it refused before starting anything.
+	Execution *Execution
 }
 
 type RunStore interface {
@@ -47,8 +60,23 @@ type Workspace interface {
 	Remove(ctx context.Context, worktreeDir string, deleteBranch bool, branch string) error
 }
 
+// VerifySpec is one run of the deterministic verify floor.
+type VerifySpec struct {
+	WorktreeDir string
+	Commands    [][]string
+	// Timeout bounds all Commands together.
+	Timeout time.Duration
+	// RequireKernelSandbox makes the floor fail before running anything when
+	// the host has no OS kernel sandbox. The floor executes code the writer
+	// produced, so it is confined like an agent turn.
+	RequireKernelSandbox bool
+}
+
+// Verifier runs the deterministic verify floor over a worktree. When RunFloor
+// fails after attempting a command, its result still lists every command
+// attempted, the failing one last with its [Execution].
 type Verifier interface {
-	RunFloor(ctx context.Context, worktreeDir string, cmds [][]string, timeout time.Duration) (VerifyResult, error)
+	RunFloor(ctx context.Context, spec VerifySpec) (VerifyResult, error)
 }
 
 type VendorCLI interface {

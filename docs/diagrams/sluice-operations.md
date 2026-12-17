@@ -6,7 +6,7 @@ Operational views matching `internal/orchestrator/engine.go`, `internal/workspac
 
 ## 1. Run State Machine, Halt Kinds & CLI Exit Codes
 
-`Engine.Step` advances a `Run` by one transition in memory; `Engine.RunUntilStop` flushes `<git-common-dir>/sluice/runs/<id>/run.json` atomically after every step. Expected agent, verify, mask, and verdict failures record `StatusHalted` with `LastStage` and `HaltKind` rather than returning an unhandled Go error, so every failure state is persisted and inspectable via `sluice status <id>`.
+`Engine.Step` advances a `Run` by one transition in memory; `Engine.RunUntilStop` flushes `<git-common-dir>/sluice/runs/<id>/run.json` atomically after every step. Expected agent, verify, mask, and verdict failures record `StatusHalted` with `LastStage` and `HaltKind` rather than returning an unhandled Go error, so a saved halt is inspectable via `sluice status <id>`. This is the current loop, not the [planned baseline and evaluation sequence](../evaluation.md#evaluation-sequence). A crash or save error can leave effects ahead of `run.json`; see the [recovery matrix](../evaluation.md#recovery-matrix-b2).
 
 ```mermaid
 stateDiagram-v2
@@ -23,13 +23,14 @@ stateDiagram-v2
     queued --> halted_infra : git worktree provision error (LastStage = queued)
 
     writing --> verifying : Writer exits 0 + FinalizeTurn FileMask OK +<br/>non-empty checkpoint commit sluice({id}) attempt N
-    writing --> halted_code : Writer touched denied path (git reset --hard + clean -fd)<br/>OR produced empty diff (newSHA == BaseSHA)
-    writing --> halted_infra : Writer subprocess error / non-zero exit / timeout<br/>(LastStage = writing)
+    writing --> halted_code : Writer touched denied path (git reset --hard + clean -fd)<br/>OR produced no change since the turn's starting checkpoint<br/>OR timed out at Attempt == MaxAttempts
+    writing --> writing : Writer timed out after starting AND Attempt < MaxAttempts<br/>(edits discarded, Attempt++)
+    writing --> halted_infra : Writer never started / non-zero exit / subprocess error<br/>(LastStage = writing)
 
     verifying --> reviewing : All Config.Verify commands exit 0
-    verifying --> writing : Command failed or timed out AND Attempt < MaxAttempts<br/>(Attempt++, 0 reviewer tokens spent)
+    verifying --> writing : Command ran and failed, or ran past the deadline,<br/>AND Attempt < MaxAttempts (Attempt++, 0 reviewer tokens spent)
     verifying --> halted_code : Command failed at Attempt == MaxAttempts
-    verifying --> halted_infra : Verify binary missing / exec error (LastStage = verifying)
+    verifying --> halted_infra : A command could not start: sandbox setup failed,<br/>binary missing inside the sandbox (LastStage = verifying)
 
     reviewing --> needs_human : Verdict == approve AND 0 kept blocking findings<br/>(occupies 1 backpressure slot, Exit 0)
     reviewing --> writing : Verdict == revise with >=1 kept blocking finding<br/>AND Attempt < MaxAttempts (Attempt++)
@@ -44,7 +45,6 @@ stateDiagram-v2
     halted_infra --> writing : sluice resume (LastStage == writing; ResetTo HeadSHA)
     halted_infra --> verifying : sluice resume (LastStage == verifying)
     halted_infra --> reviewing : sluice resume (LastStage == reviewing)
-    halted_code --> writing : sluice resume (when LastStage == writing)
 
     needs_human --> landed : sluice land {id}<br/>(removes worktree, keeps branch sluice/{id}, frees slot)
     needs_human --> dropped : sluice drop {id}<br/>(removes worktree + deletes branch sluice/{id}, frees slot)
@@ -69,7 +69,7 @@ sequenceDiagram
     participant Store as internal/store<br/>(run.json)
     participant WS as internal/workspace<br/>(git + os.OpenRoot)
     participant W as Writer CLI<br/>(WriterMask)
-    participant Floor as internal/verify<br/>(Setpgid Floor)
+    participant Floor as internal/verify<br/>(verify floor)
     participant R as Reviewer CLI<br/>(ReviewerMask)
 
     Op->>CLI: sluice run -task fix-add.toml
@@ -124,35 +124,23 @@ sequenceDiagram
 
 ---
 
-## 3. Defense-in-Depth Boundary Around Agent Subprocesses
-
-Every agent turn passes through four concentric checks. Layers 3 and 4 are active today in `internal/workspace` and `internal/orchestrator`; Layers 1 and 2 are the planned OS-process hardening seams.
+## 3. What each decision establishes
 
 ```mermaid
-flowchart LR
-    subgraph L1["1. Env Scrubbing (Planned: agent/env.go)"]
-        e1["Strip foreign vendor API keys &amp; SSH_AUTH_SOCK<br/>Force GIT_CONFIG_NOSYSTEM=1 &amp; GIT_TERMINAL_PROMPT=0"]
-    end
-
-    subgraph L2["2. Kernel Sandbox (Planned: workspace/sandbox.go)"]
-        e2["macOS sandbox-exec / Linux bwrap<br/>Writer: deny writes to .git, .github, sluice.toml<br/>Reviewer: deny all worktree writes (EROFS / EPERM)"]
-    end
-
-    subgraph L3["3. Git Porcelain Gate (Wired: workspace/git.go)"]
-        e3["git status --porcelain=v1 -z -uall<br/>Checks both paths on R/C renames against FileMask<br/>Any violation -> git reset --hard HEAD &amp; git clean -fd<br/>Clean writer turn -> git commit --no-verify"]
-    end
-
-    subgraph L4["4. Fail-Closed Verdict &amp; Citations (Wired: verdict.go + citations.go)"]
-        e4["ParseReviewVerdict: strict JSON, no approve+blocking,<br/>no revise without blocking finding.<br/>VerifyFindings: os.OpenRoot worktree confinement;<br/>drops missing_file, line_oob, quote_mismatch.<br/>Revise with 0 kept blocking findings -> HaltInfra (Exit 2)."]
-    end
-
-    L1 --> L2 --> L3 --> L4
-
-    classDef planned stroke-dasharray: 5 5,fill:#fff9db,stroke:#e67700,color:#1e1e1e;
-    classDef wired fill:#ebfbee,stroke:#2f9e44,color:#1e1e1e;
-    class L1,L2 planned;
-    class L3,L4 wired;
+flowchart TD
+    T[Task scope and repository rules] --> W[Steer writer]
+    P[Role-specific execution policy] --> W
+    W --> G[Check resulting Git changes against FileMask]
+    T --> G
+    G -->|Accepted checkpoint| F[Repository checks]
+    P --> F
+    F -->|Green| R[Independent review]
+    P --> R
+    R --> C[Check verdict and citation locations]
+    C -->|Approval with no kept blockers| H[Human decision]
 ```
+
+The backend constrains execution; the workspace decides which resulting changes can be committed. A verified citation locates a quote, not proof that the reviewer understood the change. The [target evidence record](../evaluation.md#durable-evidence-and-compatibility-a3-b1-c4) must also show which checks actually started, what failed and which SHA was reviewed.
 
 ---
 
@@ -172,7 +160,7 @@ flowchart LR
         refs["refs/heads/sluice/{id}<br/>checkpoint commits:<br/>sluice({id}): attempt 1..N"]
 
         subgraph sdir["sluice/"]
-            runs["runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>SchemaVersion 1, Attempts[], NotChecked[]"]
+            runs["runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>schema 2: Attempts[] with Execution per turn and check,<br/>HaltCategory, NotChecked[]"]
             wt["worktrees/{id}/<br/>isolated linked git worktree<br/>removed on sluice land / drop"]
         end
     end
