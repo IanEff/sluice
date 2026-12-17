@@ -67,7 +67,7 @@ This is the evidence reported for the current branch, not a promise of parity. A
 | Configuration | Evidence available | Still needed |
 |---|---|---|
 | macOS Seatbelt | Host kernel tests (run locally; CI is Ubuntu only), a confined demo floor, and the executor trampoline under real `sandbox-exec` (`TestHostRun_KernelSandbox`) | Full live cross-vendor repair cycle |
-| Linux bubblewrap | Argument construction tests; executor tests through a scripted wrapper, not `bwrap` | Required-backend CI, the trampoline's status descriptor under real `bwrap`, and a live run |
+| Linux bubblewrap | Argument construction tests; kernel tests under real `bwrap` on the Ubuntu runner, including the executor trampoline | A CI lane that fails when those tests skip, and a live run |
 | Failure attribution | Executor, verify and engine tests: a wrapper exiting before the trampoline reports halts as infra, the same exit code from a check that ran is repaired. The CLI test covers a missing executable, not a failing wrapper | Live evidence on Linux |
 | Codex writer on macOS | Live canary with CLI 0.178.0 | End-to-end task evidence |
 | Claude and agy writers | Adapter tests | Live turns by vendor and OS |

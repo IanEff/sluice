@@ -78,7 +78,7 @@ What the sandbox does not stop:
 
 - Agent turns can read any host file outside the hidden list, sibling repositories included, and reach the network and any TCP service on localhost.
 - `bwrap` can only mount over paths that exist when the turn starts, so a protected path the writer creates (a new `.github/`) is caught by the post-turn `FileMask` check, not by the kernel. Linux also has no unix-socket filter: known Docker, containerd, podman, D-Bus and `/tmp/ssh-*` agent sockets are hidden, and abstract sockets stay reachable while the network is open.
-- The Linux path has only been checked against rendered `bwrap` arguments; no live vendor turn has run under it, and the trampoline's status descriptor has not been tested through a real `bwrap`. The kernel-sandbox tests skip wherever `sandbox.Detect` finds no usable sandbox, and CI logs which of them ran; a skip is not a pass. The macOS path is covered by `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/`, which has a real `codex` turn try each escape above.
+- The Linux path runs its kernel-sandbox tests under a real `bwrap` on the Ubuntu CI runner, trampoline included; no live vendor turn has run under it. The kernel-sandbox tests skip wherever `sandbox.Detect` finds no usable sandbox, and CI logs which of them ran; a skip is not a pass. The macOS path is covered by `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/`, which has a real `codex` turn try each escape above.
 
 ## Staged Roadmap (not wired yet)
 

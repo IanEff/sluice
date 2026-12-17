@@ -215,7 +215,7 @@ No login means the turn halts before the CLI starts (`agent.ErrNoLogin`). [READM
 - `TurnPolicy` treats a literal directory with a trailing `/**` such as `.github/**` as a concrete path. Other wildcard patterns are checked at checkpoint acceptance. `bwrap` can only mount over paths that exist when the turn starts, so a `.github/` the writer creates is also caught after the turn.
 - Linux has no unix-socket filter; abstract-namespace sockets stay reachable while the network is open.
 
-The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. No live `claude` or `agy` turn and nothing under `bwrap` has run yet.
+The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. No live `claude` or `agy` turn has run, and under `bwrap` only the kernel-sandbox tests have (on CI).
 
 ## 8. Build order
 
@@ -337,4 +337,4 @@ Three ways to build option 1 so it could grow into option 2 were weighed next: a
 - **`agy` login.** An API key works today. The alternative, letting `agy` turns reach the keychain, would expose every vendor's stored token to that turn.
 - **`codex` version floor.** The models available to the account used for the canary need `codex` 0.178.0 or newer; older installs fail before the sandbox matters. Nothing in `sluice` checks the version.
 - **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified.
-- **Linux.** The `bwrap` path is tested only by rendering its arguments.
+- **Linux.** The `bwrap` path has kernel-sandbox tests on CI and no live vendor run.
