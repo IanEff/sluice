@@ -300,7 +300,7 @@ func TestHostRun_Deadline(t *testing.T) {
 			begin := time.Now()
 			got := newHost(t, tc.sb).Run(t.Context(), executor.Request{
 				Mode: tc.mode, Argv: tc.argv, Dir: t.TempDir(), Env: []string{hostPath},
-				Deadline: time.Now().Add(300 * time.Millisecond),
+				Deadline: time.Now().Add(2 * time.Second),
 			})
 			if got.Phase != executor.DeadlineExceeded || got.Started != tc.wantStarted {
 				t.Errorf("Run() = phase %q started %v, want %q started %v", got.Phase, got.Started, executor.DeadlineExceeded, tc.wantStarted)
@@ -317,7 +317,7 @@ func TestHostRun_Canceled(t *testing.T) {
 
 	t.Run("Run when the caller cancels mid-command reports Canceled", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		got := newHost(t, nil).Run(ctx, executor.Request{
 			Mode: executor.Unconfined, Argv: []string{"sleep", "30"}, Dir: t.TempDir(), Env: []string{hostPath},

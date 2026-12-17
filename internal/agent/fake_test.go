@@ -139,7 +139,7 @@ func TestRouterInvoke_Error(t *testing.T) {
 			spec: orchestrator.TurnSpec{
 				Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: hangScript},
 				WorktreeDir: t.TempDir(),
-				Timeout:     100 * time.Millisecond,
+				Timeout:     2 * time.Second,
 			},
 			wantErr: context.DeadlineExceeded,
 		},
