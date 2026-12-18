@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -122,6 +123,17 @@ func legacyOmittedRun() orchestrator.Run {
 	}
 }
 
+// legacyFalseRun is the run loaded from a record that sets
+// require_kernel_sandbox to false, which still requires the sandbox.
+func legacyFalseRun() orchestrator.Run {
+	r := legacyOmittedRun()
+	r.ID = "legacy-false"
+	r.Task.ID = "legacy-false"
+	r.Branch = "sluice/legacy-false"
+	r.WorktreeDir = "/repo/.git/sluice/worktrees/legacy-false"
+	return r
+}
+
 func currentUnsandboxedRun() orchestrator.Run {
 	return orchestrator.Run{
 		SchemaVersion: 1,
@@ -167,6 +179,11 @@ func TestStoreLoadSchema1_Success(t *testing.T) {
 			id:      "legacy-omitted",
 			want:    legacyOmittedRun(),
 		},
+		"Load when a pre-allow_unsandboxed record sets require_kernel_sandbox false returns the run with the sandbox required": {
+			fixture: "v1-legacy-require-false.json",
+			id:      "legacy-false",
+			want:    legacyFalseRun(),
+		},
 		"Load when a current record sets allow_unsandboxed returns the run with the opt-out preserved": {
 			fixture: "v1-current.json",
 			id:      "current-unsandboxed",
@@ -206,6 +223,21 @@ func TestStoreLoadSchema1_Error(t *testing.T) {
 			fixture: "v1-unknown-field.json",
 			id:      "unknown-field",
 			wantMsg: "sandbox_profile",
+		},
+		"Load when a schema-1 record carries halt_category returns an error naming the field": {
+			fixture: "v1-with-halt-category.json",
+			id:      "schema2-halt-category",
+			wantMsg: "halt_category",
+		},
+		"Load when a schema-1 attempt carries a writer turn returns an error naming the field": {
+			fixture: "v1-with-writer-turn.json",
+			id:      "schema2-writer",
+			wantMsg: "writer",
+		},
+		"Load when a schema-1 verify command carries execution returns an error naming the field": {
+			fixture: "v1-with-command-execution.json",
+			id:      "schema2-execution",
+			wantMsg: "execution",
 		},
 		"Load when a record has a schema_version this build does not read returns ErrUnsupportedSchema": {
 			fixture: "v99-future.json",
@@ -305,6 +337,48 @@ func TestStoreSchema1Lifecycle_Success(t *testing.T) {
 		}
 	})
 
+	t.Run("RunUntilStop when a legacy record halted at verifying is resumed carries it to needs_human and saves schema 2", func(t *testing.T) {
+		root := t.TempDir()
+		path := seedFixture(t, root, "v1-legacy-require-true.json", "legacy-required")
+		s := store.New(root)
+		r, err := s.Load(t.Context(), "legacy-required")
+		if err != nil {
+			t.Fatalf("Load() unexpected err: %v", err)
+		}
+		verifier := &greenVerifier{}
+		eng := &orchestrator.Engine{
+			Store:     s,
+			Workspace: resumableWorkspace{},
+			Verifier:  verifier,
+			Agents:    approvingReviewer{},
+		}
+		if err := eng.PrepareResume(&r); err != nil {
+			t.Fatalf("PrepareResume() unexpected err: %v", err)
+		}
+
+		got, err := eng.RunUntilStop(t.Context(), r)
+		if err != nil {
+			t.Fatalf("RunUntilStop() unexpected err: %v", err)
+		}
+		if got.Status != orchestrator.StatusNeedsHuman {
+			t.Errorf("RunUntilStop() status = %q, want %q", got.Status, orchestrator.StatusNeedsHuman)
+		}
+		if !verifier.sawSandboxRequired {
+			t.Error("RunFloor() RequireKernelSandbox = false, want true for a legacy record")
+		}
+		saved, err := s.Load(t.Context(), "legacy-required")
+		if err != nil {
+			t.Fatalf("Load(after resume) unexpected err: %v", err)
+		}
+		if saved.SchemaVersion != orchestrator.CurrentSchemaVersion || saved.Status != orchestrator.StatusNeedsHuman {
+			t.Errorf("Load(after resume) = schema %d status %q, want schema %d status %q",
+				saved.SchemaVersion, saved.Status, orchestrator.CurrentSchemaVersion, orchestrator.StatusNeedsHuman)
+		}
+		if raw, err := os.ReadFile(path); err != nil || strings.Contains(string(raw), "require_kernel_sandbox") {
+			t.Errorf("run.json after resume: err=%v, still has require_kernel_sandbox:\n%s", err, raw)
+		}
+	})
+
 	t.Run("StartNew when legacy records are in the store admits a new task and persists it beside them", func(t *testing.T) {
 		root := t.TempDir()
 		seedFixture(t, root, "v1-legacy-require-true.json", "legacy-required")
@@ -336,6 +410,23 @@ func TestStoreSchema1Lifecycle_Success(t *testing.T) {
 			t.Errorf("List() IDs mismatch (-want +got):\n%s", diff)
 		}
 	})
+
+	t.Run("ListReadable when one record has an unsupported schema returns the readable runs and names the bad one", func(t *testing.T) {
+		root := t.TempDir()
+		seedFixture(t, root, "v1-legacy-omitted.json", "legacy-omitted")
+		path := seedFixture(t, root, "v99-future.json", "future")
+
+		got, bad, err := store.New(root).ListReadable(t.Context())
+		if err != nil {
+			t.Fatalf("ListReadable() unexpected err: %v", err)
+		}
+		if diff := cmp.Diff([]orchestrator.Run{legacyOmittedRun()}, got); diff != "" {
+			t.Errorf("ListReadable() runs mismatch (-want +got):\n%s", diff)
+		}
+		if len(bad) != 1 || bad[0].ID != "future" || !errors.Is(bad[0].Err, store.ErrUnsupportedSchema) || !strings.Contains(bad[0].Err.Error(), path) {
+			t.Errorf("ListReadable() unreadable = %+v, want one entry for %q wrapping %v naming %s", bad, "future", store.ErrUnsupportedSchema, path)
+		}
+	})
 }
 
 func TestStoreSchema1Lifecycle_Error(t *testing.T) {
@@ -363,6 +454,36 @@ func TestStoreSchema1Lifecycle_Error(t *testing.T) {
 			t.Errorf("StartNew() err = %v, want %v", err, orchestrator.ErrInvalidTask)
 		}
 	})
+}
+
+// greenVerifier passes every floor and notes whether the engine asked for the
+// kernel sandbox.
+type greenVerifier struct{ sawSandboxRequired bool }
+
+func (v *greenVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
+	v.sawSandboxRequired = spec.RequireKernelSandbox
+	return orchestrator.VerifyResult{Green: true}, nil
+}
+
+// approvingReviewer answers every turn with an approve verdict.
+type approvingReviewer struct{}
+
+func (approvingReviewer) Invoke(context.Context, orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
+	return orchestrator.TurnOutput{Stdout: `{"verdict":"approve","findings":[],"not_checked":[]}`}, nil
+}
+
+// resumableWorkspace is a [orchestrator.Workspace] over an empty worktree
+// where every turn leaves the tree clean.
+type resumableWorkspace struct{ unprovisionable }
+
+func (resumableWorkspace) OpenDirFS(string) (fs.FS, error) { return fstest.MapFS{}, nil }
+
+func (resumableWorkspace) FinalizeTurn(context.Context, string, orchestrator.FileMask, string) (string, []string, []string, error) {
+	return "", nil, nil, nil
+}
+
+func (resumableWorkspace) VerifyFindings(_ context.Context, _ string, raw []orchestrator.Finding) ([]orchestrator.Finding, []orchestrator.DroppedFinding, error) {
+	return raw, nil, nil
 }
 
 func admissionConfig() orchestrator.Config {

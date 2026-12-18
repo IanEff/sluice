@@ -55,12 +55,17 @@ func LoadConfig(path string) (orchestrator.Config, error) {
 }
 
 // DecodeConfig decodes TOML from r into a defaulted and validated [orchestrator.Config],
-// rejecting unknown keys with [orchestrator.ErrInvalidConfig].
+// rejecting unknown keys with [orchestrator.ErrInvalidConfig]. The retired
+// require_kernel_sandbox key gets its own error naming allow_unsandboxed.
 func DecodeConfig(r io.Reader) (orchestrator.Config, error) {
 	var cfg orchestrator.Config
 	meta, err := toml.NewDecoder(r).Decode(&cfg)
 	if err != nil {
 		return orchestrator.Config{}, fmt.Errorf("decode config: %w: %w", orchestrator.ErrInvalidConfig, err)
+	}
+	if meta.IsDefined("require_kernel_sandbox") {
+		return orchestrator.Config{}, fmt.Errorf("config key %q was replaced by %q: delete it, since the kernel sandbox is now required unless allow_unsandboxed = true: %w",
+			"require_kernel_sandbox", "allow_unsandboxed", orchestrator.ErrInvalidConfig)
 	}
 	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
 		return orchestrator.Config{}, fmt.Errorf("unknown config key %q: %w", undecoded[0].String(), orchestrator.ErrInvalidConfig)
