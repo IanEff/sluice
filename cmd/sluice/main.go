@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -522,8 +523,10 @@ func printStep(w io.Writer, r orchestrator.Run) {
 		fmt.Fprintf(w, "[%s] queued\n", r.ID)
 	case orchestrator.StatusWriting:
 		detail := fmt.Sprintf("branch %s", r.Branch)
-		if r.Attempt > 1 && len(r.Attempts) > 0 {
-			prev := r.Attempts[len(r.Attempts)-1]
+		// The reason belongs to the attempt just before this one; on a resume the
+		// current attempt may already have a record of its own.
+		if i := slices.IndexFunc(r.Attempts, func(a orchestrator.AttemptRecord) bool { return a.Number == r.Attempt-1 }); r.Attempt > 1 && i >= 0 {
+			prev := r.Attempts[i]
 			switch {
 			case prev.WriterTimedOut:
 				detail = "writer timed out -> retrying writer"
