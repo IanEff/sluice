@@ -25,6 +25,22 @@ func canonDir(t *testing.T) string {
 	return dir
 }
 
+// requireSandbox returns the host's kernel sandbox, skipping the test when
+// none can start. With SLUICE_REQUIRE_SANDBOX=1, as the CI lanes set it, a
+// missing sandbox fails the test instead, so a lane cannot go green on skips.
+func requireSandbox(t *testing.T) *sandbox.Sandbox {
+	t.Helper()
+	sb := sandbox.Detect()
+	if sb.Available() {
+		return sb
+	}
+	if os.Getenv("SLUICE_REQUIRE_SANDBOX") == "1" {
+		t.Fatal("SLUICE_REQUIRE_SANDBOX=1 but no kernel sandbox can start on this host")
+	}
+	t.Skip("host kernel sandbox unavailable in this process")
+	return nil
+}
+
 func TestBuildSeatbeltProfile_Success(t *testing.T) {
 	t.Parallel()
 
@@ -327,10 +343,7 @@ func TestDefaultHiddenPaths_CoversVendorAndDeveloperCredentials(t *testing.T) {
 func TestDetect_KernelEnforcement(t *testing.T) {
 	t.Parallel()
 
-	sb := sandbox.Detect()
-	if !sb.Available() {
-		t.Skip("host kernel sandbox unavailable in this process")
-	}
+	sb := requireSandbox(t)
 
 	wt := canonDir(t)
 	scratch := canonDir(t)
