@@ -32,18 +32,38 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
 fi
 printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
 `
+	// removesCheck deletes the committed check script, so a check that ran on
+	// the base cannot start after the writer's turn.
+	removesCheck := `#!/bin/sh
+set -eu
+if [ "$SLUICE_ROLE" = "writer" ]; then
+  printf 'attempt %s\n' "$SLUICE_ATTEMPT" > answer.txt
+  rm -f check.sh
+  exit 0
+fi
+printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+`
 	cases := map[string]struct {
 		verify     string
+		writer     string // empty means the shared writer
 		wantCode   int
 		wantStatus []string
+		wantAbsent []string
 	}{
-		"sluice run when the verify command cannot start exits 2 halted at verifying with attempt 1 kept": {
+		"sluice run when the verify command cannot start on the base exits 2 before any writer turn": {
 			verify:     `[["sluice-no-such-check"]]`,
 			wantCode:   2,
-			wantStatus: []string{"Attempt:  1/2", "Halted:   infra at verifying", `"sluice-no-such-check" not found`},
+			wantStatus: []string{"Attempt:  1/2", "Halted:   infra at baselining", `"sluice-no-such-check" not found`, "(baseline_none)"},
+			wantAbsent: []string{"writer:"},
+		},
+		"sluice run when the check ran on the base but cannot start after the writer exits 2 halted at verifying with attempt 1 kept": {
+			verify:     `[["./check.sh"]]`,
+			writer:     removesCheck,
+			wantCode:   2,
+			wantStatus: []string{"Attempt:  1/2", "Halted:   infra at verifying", "Baseline on the unmodified base", "green=true", "(not_started)"},
 		},
 		"sluice run when the verify command runs and exits 71 repairs once then exits 1": {
-			verify:     `[["sh", "-c", "exit 71"]]`,
+			verify:     `[["sh", "-c", "grep -q initial answer.txt || exit 71"]]`, // green on the base, exit 71 once the writer changed it
 			wantCode:   1,
 			wantStatus: []string{"Attempt:  2/2", "Halted:   code at verifying", "verification floor failed after max_attempts"},
 		},
@@ -53,7 +73,14 @@ printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
 			t.Parallel()
 			repoDir, scratchDir := initCLITestRepo(t)
 			agent := filepath.Join(scratchDir, "agent.sh")
-			writeExec(t, agent, writer)
+			script := writer
+			if tc.writer != "" {
+				script = tc.writer
+			}
+			writeExec(t, agent, script)
+			writeExec(t, filepath.Join(repoDir, "check.sh"), "#!/bin/sh\nexit 0\n")
+			runGitCmd(t, repoDir, "add", "check.sh")
+			runGitCmd(t, repoDir, "-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-m", "add check")
 			writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = %s
 allow_unsandboxed = true
@@ -81,6 +108,11 @@ binary = %q
 			for _, want := range tc.wantStatus {
 				if !strings.Contains(status, want) {
 					t.Errorf("status missing %q:\n%s", want, status)
+				}
+			}
+			for _, absent := range tc.wantAbsent {
+				if strings.Contains(status, absent) {
+					t.Errorf("status contains %q although no writer should have run:\n%s", absent, status)
 				}
 			}
 		})
@@ -152,13 +184,14 @@ printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
 		wantCode   int
 		want       []string
 	}{
-		"sluice status after a second verify command fails to start shows the first check ran and the second never started": {
+		"sluice status after a second baseline command fails to start shows the first check ran and the second never started": {
 			verify:     `[["true"], ["sluice-no-such-check"]]`,
 			writerTail: "exit 0",
 			wantCode:   2,
 			want: []string{
-				"Cause:    a command never ran, so the code was not evaluated; fix the environment (not_started)",
-				"writer:     fake/fake-v1 — exited 0",
+				"Halted:   infra at baselining",
+				"Cause:    the checks could not run on the unmodified base; fix the environment, then resume to rerun the baseline (baseline_none)",
+				"Baseline on the unmodified base",
 				"- true: exited 0",
 				`- sluice-no-such-check: never started: executable "sluice-no-such-check" not found`,
 			},
@@ -218,5 +251,51 @@ binary = %q
 				t.Errorf("run.json is not schema 2:\n%s", record)
 			}
 		})
+	}
+}
+
+// TestCLIRedBase pins the baseline rule at the CLI: a base that already fails
+// stops the run before the writer unless the task allows it.
+func TestCLIRedBase(t *testing.T) {
+	t.Parallel()
+
+	repoDir, scratchDir := initCLITestRepo(t)
+	agent := filepath.Join(scratchDir, "agent.sh")
+	writeExec(t, agent, "#!/bin/sh\necho writer-ran >> \"$(git rev-parse --git-common-dir)/writer-ran\"\nexit 1\n")
+	writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
+verify            = [["sh", "-c", "echo base is broken; exit 1"]]
+allow_unsandboxed = true
+allow_same_vendor = true
+[writer]
+vendor = "fake"
+model  = "fake-v1"
+binary = %q
+[reviewer]
+vendor = "fake"
+model  = "fake-v1"
+binary = %q
+`, agent, agent))
+	taskPath := filepath.Join(scratchDir, "task.toml")
+	writeText(t, taskPath, `id = "red"`+"\n"+`goal = "Change answer.txt."`+"\n")
+
+	code, out := cliRun(t, "run", "-task", taskPath, "-repo", repoDir)
+	if code != 2 {
+		t.Fatalf("sluice run exit = %d, want 2\n%s", code, out)
+	}
+	_, status := cliRun(t, "status", "red", "-repo", repoDir)
+	for _, want := range []string{
+		"Halted:   infra at baselining", "(baseline_red)", "Baseline on the unmodified base", "green=false",
+		"- sh -c echo base is broken; exit 1: exited 1", "baseline-verify-1.out",
+	} {
+		if !strings.Contains(status, want) {
+			t.Errorf("status missing %q:\n%s", want, status)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".git", "writer-ran")); err == nil {
+		t.Error("the writer ran although the base was red")
+	}
+	kept, err := os.ReadFile(filepath.Join(repoDir, ".git", "sluice", "runs", "red", "transcripts", "baseline-verify-1.out"))
+	if err != nil || !strings.Contains(string(kept), "base is broken") {
+		t.Errorf("baseline transcript = %q (err %v), want the failing output", kept, err)
 	}
 }

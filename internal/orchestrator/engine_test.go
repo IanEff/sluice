@@ -44,6 +44,7 @@ func TestEngineOnStepTransitions(t *testing.T) {
 			},
 			wantSteps: []stepSnapshot{
 				{Status: orchestrator.StatusQueued, Attempt: 0},
+				{Status: orchestrator.StatusBaselining, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusWriting, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusVerifying, Attempt: 1, HeadSHA: "commit-1"},
 				{Status: orchestrator.StatusWriting, Attempt: 2, HeadSHA: "commit-1", AttemptVerified: true},
@@ -59,6 +60,7 @@ func TestEngineOnStepTransitions(t *testing.T) {
 			},
 			wantSteps: []stepSnapshot{
 				{Status: orchestrator.StatusQueued, Attempt: 0},
+				{Status: orchestrator.StatusBaselining, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusWriting, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusHalted, Attempt: 1, HeadSHA: "base-sha", HaltKind: orchestrator.HaltCode},
 			},
@@ -73,6 +75,7 @@ func TestEngineOnStepTransitions(t *testing.T) {
 			},
 			wantSteps: []stepSnapshot{
 				{Status: orchestrator.StatusQueued, Attempt: 0},
+				{Status: orchestrator.StatusBaselining, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusWriting, Attempt: 1, HeadSHA: "base-sha"},
 				{Status: orchestrator.StatusVerifying, Attempt: 1, HeadSHA: "commit-1"},
 				{Status: orchestrator.StatusReviewing, Attempt: 1, HeadSHA: "commit-1", AttemptVerified: true},
@@ -345,9 +348,21 @@ type stubVerifier struct {
 	errs  []error
 	calls int
 	specs []orchestrator.VerifySpec
+	// baselines, indexed by baseline call, replace the default green result;
+	// baselineErr is returned with every baseline call.
+	baselines     []orchestrator.VerifyResult
+	baselineErr   error
+	baselineSpecs []orchestrator.VerifySpec
 }
 
 func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec) (orchestrator.VerifyResult, error) {
+	if spec.Baseline {
+		v.baselineSpecs = append(v.baselineSpecs, spec)
+		if i := len(v.baselineSpecs) - 1; i < len(v.baselines) {
+			return v.baselines[i], v.baselineErr
+		}
+		return orchestrator.VerifyResult{Green: true, Commands: []orchestrator.CommandResult{{Argv: []string{"go", "test"}}}}, v.baselineErr
+	}
 	v.specs = append(v.specs, spec)
 	if i := len(v.specs) - 1; i < len(v.errs) && v.errs[i] != nil {
 		var partial orchestrator.VerifyResult

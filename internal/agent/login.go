@@ -206,3 +206,31 @@ func envMap(environ []string) map[string]string {
 	}
 	return m
 }
+
+// checkLogin reports, without copying anything, whether stageLogin would find
+// the pinned vendor's login: the same variables and files, the same
+// [ErrNoLogin] failure. environ is already reduced by [ScrubEnv].
+func checkLogin(vendor string, environ []string, home string) error {
+	env := envMap(environ)
+	switch strings.ToLower(strings.TrimSpace(vendor)) {
+	case "claude":
+		if env["ANTHROPIC_API_KEY"] == "" && env["CLAUDE_CODE_OAUTH_TOKEN"] == "" {
+			return fmt.Errorf(`claude: set ANTHROPIC_API_KEY, or run "claude setup-token" and export CLAUDE_CODE_OAUTH_TOKEN: %w: %w`,
+				ErrNoLogin, orchestrator.ErrInvalidConfig)
+		}
+	case "codex":
+		hostDir := env["CODEX_HOME"]
+		if hostDir == "" {
+			hostDir = filepath.Join(home, ".codex")
+		}
+		if _, err := os.Stat(filepath.Join(hostDir, "auth.json")); err != nil && env["OPENAI_API_KEY"] == "" {
+			return fmt.Errorf(`codex: run "codex login" or set OPENAI_API_KEY: %w: %w`, ErrNoLogin, orchestrator.ErrInvalidConfig)
+		}
+	case "agy":
+		if env["GEMINI_API_KEY"] == "" && env["GOOGLE_API_KEY"] == "" {
+			return fmt.Errorf("agy: set GEMINI_API_KEY; its interactive login is kept in the OS keyring: %w: %w",
+				ErrNoLogin, orchestrator.ErrInvalidConfig)
+		}
+	}
+	return nil
+}

@@ -161,6 +161,7 @@ binary = %q
 id            = "fix-answer"
 goal          = "Write fixed into answer.txt."
 allowed_paths = ["answer.txt"]
+allow_red_base = true
 `)
 
 	task2 := filepath.Join(scratchDir, "task2.toml")
@@ -168,6 +169,7 @@ allowed_paths = ["answer.txt"]
 id            = "second-task"
 goal          = "Second run gated by max_needs_human=1."
 allowed_paths = ["answer.txt"]
+allow_red_base = true
 `)
 
 	// 1. Run task1: attempt 1 fails verify, attempt 2 repairs, reviewer approves -> exit 0.

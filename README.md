@@ -37,7 +37,7 @@ go test -race ./... && go vet ./...
 |---|---|---|
 | `sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]` | Provisions `<git-common-dir>/sluice/worktrees/<id>` on `sluice/<id>`, runs write → verify → review up to `max_attempts` (default `2`) | `needs_human` runs hit `max_needs_human` (default `2`), model is unpinned (`*-latest`), or writer and reviewer share a vendor without `allow_same_vendor = true`; halts when the host has no kernel sandbox and `allow_unsandboxed` is unset, or the pinned vendor has no login a sandboxed turn can use |
 | `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints the halt cause, per-attempt commits, how each writer turn, reviewer turn and verify command ran (or why it never started), kept/dropped citations, and `Not checked` items | `<id>` does not exist |
-| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted`, or halted on a code or policy veto (attempts used up, `FileMask` violation, unchanged worktree) |
+| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `baselining`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted`, or halted on a code or policy veto (attempts used up, `FileMask` violation, unchanged worktree) |
 | `sluice land <id> [-repo <dir>]` | Marks a `needs_human` run `landed`, deletes the scratch worktree, and leaves branch `sluice/<id>` intact to merge | Run is not in `needs_human` |
 | `sluice drop <id> [-repo <dir>]` | Marks a run `dropped`, freeing its backpressure slot and deleting both the scratch worktree and branch `sluice/<id>` | Run is already `landed` or `dropped` |
 | `sluice help [<command>]` | Prints top-level or per-command flags and exit codes | Unknown `<command>` |
@@ -45,6 +45,10 @@ go test -race ./... && go vet ./...
 Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that could not start, or reviewer/CLI infrastructure failure).
 
 A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
+
+## Before the writer runs
+
+Nothing paid happens until two checks pass. First, for both the writer and the reviewer: the pinned executable exists and answers `--version`, a required sandbox is available, and the login a sandboxed turn uses is present (the same test a turn applies). A failure halts the run as a `prerequisite` before a worktree exists. This cannot tell whether the pinned model name is valid; only a paid turn shows that. Second, the verify commands run on the unmodified base, with the same sandbox and environment as later attempts, and the result is stored as the run's baseline apart from every attempt. A base that is already red halts the run (`baseline_red`), and checks that cannot run on the base halt it too (`baseline_none`); neither spends an attempt or says anything about the writer's code, and `sluice resume` reruns the baseline once you have fixed it. A task whose job is to fix a failing check sets `allow_red_base = true`; the baseline is then recorded as a comparison point, not proof that the writer broke anything. `sluice status` prints what each role's check found and the baseline's commands.
 
 ## What a run keeps
 

@@ -30,8 +30,11 @@ type Engine struct {
 	// each verify command's output. A failed save is recorded in
 	// [Run.NotChecked] and never stops the run.
 	Transcripts TranscriptStore
-	Now         func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
-	OnStep      func(Run)        // optional observer invoked synchronously after each persisted transition; nil disables notifications
+	// Prerequisites, when set, is asked before provisioning whether both
+	// roles' agents could start. Nil skips the check.
+	Prerequisites PrerequisiteChecker
+	Now           func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
+	OnStep        func(Run)        // optional observer invoked synchronously after each persisted transition; nil disables notifications
 }
 
 // StartNew validates cfg and task (after applying defaults), persists a new
@@ -173,6 +176,8 @@ func (e *Engine) Step(ctx context.Context, r *Run) error {
 	switch r.Status {
 	case StatusQueued:
 		return e.stepQueued(ctx, r)
+	case StatusBaselining:
+		return e.stepBaselining(ctx, r)
 	case StatusWriting:
 		return e.stepWriting(ctx, r)
 	case StatusVerifying:
@@ -184,7 +189,29 @@ func (e *Engine) Step(ctx context.Context, r *Run) error {
 	}
 }
 
+// stepQueued checks both roles' prerequisites, then provisions the worktree.
+// Nothing is provisioned, and no paid turn runs, if a prerequisite is missing.
 func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
+	if e.Prerequisites != nil {
+		r.Preflight = r.Preflight[:0]
+		for _, role := range []struct {
+			role TurnRole
+			pin  AgentPin
+		}{{RoleWriter, r.Config.Writer}, {RoleReviewer, r.Config.Reviewer}} {
+			report, err := e.Prerequisites.CheckPrerequisites(ctx, role.role, role.pin, !r.Config.AllowUnsandboxed)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return halt(r, StatusQueued, HaltInfra, HaltPrerequisite, fmt.Sprintf("%s (%s/%s): %v", role.role, role.pin.Vendor, role.pin.Model, err))
+			}
+			r.Preflight = append(r.Preflight, PreflightRecord{
+				Role: role.role, Vendor: role.pin.Vendor, Model: role.pin.Model,
+				Binary: report.Binary, Version: report.Version,
+			})
+		}
+	}
+
 	dir, branch, baseSHA, err := e.Workspace.Provision(ctx, r.ID, r.Config.BaseBranch)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -197,8 +224,64 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 	r.BaseSHA = baseSHA
 	r.HeadSHA = baseSHA
 	r.Attempt = 1
+	r.Status = StatusBaselining
+	return nil
+}
+
+// stepBaselining runs the verify floor on the unmodified base before any
+// writer turn. A floor that could not run, or a red base the task did not
+// allow, stops the run without spending an attempt; neither says anything
+// about the writer's code.
+func (e *Engine) stepBaselining(ctx context.Context, r *Run) error {
+	res, err := e.Verifier.RunFloor(ctx, VerifySpec{
+		WorktreeDir:          r.WorktreeDir,
+		Commands:             r.Config.Verify,
+		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
+		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
+		Baseline:             true,
+	})
+	recordNotChecked(r, res.NotChecked)
+	e.saveBaselineChecks(context.WithoutCancel(ctx), r, &res)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		category := HaltPrerequisite
+		if len(res.Commands) > 0 {
+			category = HaltBaselineNone
+			r.Baseline = &BaselineRecord{SHA: r.BaseSHA, Verify: res}
+		}
+		return halt(r, StatusBaselining, HaltInfra, category, "checks could not run on the unmodified base: "+err.Error())
+	}
+	r.Baseline = &BaselineRecord{SHA: r.BaseSHA, Verify: res}
+	if !res.Green && !r.Task.AllowRedBase {
+		return halt(r, StatusBaselining, HaltInfra, HaltBaselineRed,
+			"the checks already fail on the unmodified base, so a failure later would not show the writer broke anything; fix the base, or set allow_red_base in the task if fixing it is the task")
+	}
 	r.Status = StatusWriting
 	return nil
+}
+
+// saveBaselineChecks is [Engine.saveChecks] for the baseline run, whose files
+// are named baseline-verify-N and belong to no attempt.
+func (e *Engine) saveBaselineChecks(ctx context.Context, r *Run, res *VerifyResult) {
+	res.Commands = slices.Clone(res.Commands)
+	for i := range res.Commands {
+		c := &res.Commands[i]
+		data := c.Output
+		c.Output = ""
+		if e.Transcripts == nil || data == "" {
+			continue
+		}
+		name := fmt.Sprintf("baseline-verify-%d", i+1)
+		if n := len(r.PriorHalts); n > 0 {
+			name += fmt.Sprintf("-resume-%d", n)
+		}
+		name += ".out"
+		if e.keep(ctx, r, name, data) {
+			c.Transcript = name
+		}
+	}
 }
 
 func halt(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, reason string) error {
@@ -620,7 +703,7 @@ func (e *Engine) PrepareResume(r *Run) error {
 // paid turn left no trace. It refuses any other status without changing r.
 func (e *Engine) RecoverInterrupted(r *Run) error {
 	switch r.Status {
-	case StatusQueued, StatusWriting, StatusVerifying, StatusReviewing:
+	case StatusQueued, StatusBaselining, StatusWriting, StatusVerifying, StatusReviewing:
 	default:
 		return fmt.Errorf("run %q has status %q, which is not an interrupted stage: %w", r.ID, r.Status, ErrResumeRefused)
 	}

@@ -36,7 +36,7 @@ func TestCompiledBinaryInterrupted(t *testing.T) {
 
 			repoDir, tasksDir := initDemoCalcRepo(t, fakeAgent)
 			taskPath := filepath.Join(tasksDir, "slow-cancel.toml")
-			writeText(t, taskPath, "id = \"slow-cancel\"\ngoal = \"Fix calc.Add, slowly.\"\nallowed_paths = [\"calc.go\"]\n")
+			writeText(t, taskPath, "id = \"slow-cancel\"\ngoal = \"Fix calc.Add, slowly.\"\nallowed_paths = [\"calc.go\"]\nallow_red_base = true\n")
 			sluiceDir := filepath.Join(repoDir, ".git", "sluice")
 
 			cmd := exec.CommandContext(t.Context(), binPath, "run", "-repo", repoDir, "-task", taskPath)
@@ -99,7 +99,7 @@ func TestCompiledBinaryInterrupted(t *testing.T) {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if ok() {
 			return
