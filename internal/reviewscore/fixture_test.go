@@ -38,7 +38,7 @@ func TestShippedFixtures(t *testing.T) {
 	for _, fx := range fixtures {
 		for _, tree := range []string{"base", "head"} {
 			t.Run("go build when the "+tree+" tree of "+fx.ID+" compiles", func(t *testing.T) {
-				cmd := exec.CommandContext(t.Context(), "go", "build", "./...")
+				cmd := exec.CommandContext(t.Context(), "go", "build", "-o", os.DevNull, "./...")
 				cmd.Dir = filepath.Join(fixtureRoot, fx.ID, tree)
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("go build failed: %v\n%s", err, out)
