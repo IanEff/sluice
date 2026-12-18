@@ -1,0 +1,29 @@
+repo: <repo>
+Run:      flaky-review
+Status:   halted
+Branch:   sluice/flaky-review (<sha>..<sha>)
+Attempt:  1/3
+Goal:     Exercise a reviewer halt.
+Halted:   infra at reviewing — invalid or missing reviewer verdict: missing json verdict
+Cause:    the reviewer's output was not a usable verdict (invalid_verdict)
+Checked:   writer fake/fake-writer-v1 — <fake-agent>
+Checked:   reviewer fake/fake-reviewer-v1 — <fake-agent>
+
+Baseline on the unmodified base (<sha>): green=false (1 command(s))
+    - go test ./...: exited 1 (confined <backend>, <dur>)
+              files: baseline-verify-1.out
+  (the task allows a failing base; failures above existed before the writer started)
+
+Attempt 1 (commit <sha>, started from <sha>):
+  writer:     fake/fake-writer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-writer.prompt
+  changed:    calc.go
+  verify:     green (1 command(s)) on <sha>
+    - go test ./...: exited 0 (confined <backend>, <dur>)
+              files: attempt-01-verify-1.out
+  reviewer:   fake/fake-reviewer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-reviewer.prompt, attempt-01-reviewer.out
+
+Not checked: missing steering file: docs/missing-notes.md
+
+Transcripts: <repo>/.git/sluice/runs/flaky-review/transcripts

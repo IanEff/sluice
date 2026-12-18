@@ -1,0 +1,41 @@
+repo: <repo>
+Run:      flaky-review
+Status:   needs_human
+Branch:   sluice/flaky-review (<sha>..<sha>)
+Attempt:  1/3
+Goal:     Exercise a reviewer halt.
+Checked:   writer fake/fake-writer-v1 — <fake-agent>
+Checked:   reviewer fake/fake-reviewer-v1 — <fake-agent>
+
+Baseline on the unmodified base (<sha>): green=false (1 command(s))
+    - go test ./...: exited 1 (confined <backend>, <dur>)
+              files: baseline-verify-1.out
+  (the task allows a failing base; failures above existed before the writer started)
+
+Resumed after a halt at reviewing (invalid_verdict) — invalid or missing reviewer verdict: missing json verdict
+
+Attempt 1 as it stood at that halt (commit <sha>, started from <sha>):
+  writer:     fake/fake-writer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-writer.prompt
+  changed:    calc.go
+  verify:     green (1 command(s)) on <sha>
+    - go test ./...: exited 0 (confined <backend>, <dur>)
+              files: attempt-01-verify-1.out
+  reviewer:   fake/fake-reviewer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-reviewer.prompt, attempt-01-reviewer.out
+
+Attempt 1 (commit <sha>, started from <sha>):
+  writer:     fake/fake-writer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-writer.prompt
+  changed:    calc.go
+  verify:     green (1 command(s)) on <sha>
+    - go test ./...: exited 0 (confined <backend>, <dur>)
+              files: attempt-01-verify-1.out
+  reviewer:   fake/fake-reviewer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-reviewer-resume-1.prompt, attempt-01-reviewer-resume-1.out
+  review:     approve by fake/fake-reviewer-v1 (1 kept, 0 dropped) on <sha>
+    - calc.go:5 verified sum implementation
+
+Not checked: missing steering file: docs/missing-notes.md
+
+Transcripts: <repo>/.git/sluice/runs/flaky-review/transcripts

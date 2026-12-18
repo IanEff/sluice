@@ -241,6 +241,7 @@ func (e *Engine) stepBaselining(ctx context.Context, r *Run) error {
 		Baseline:             true,
 	})
 	recordNotChecked(r, res.NotChecked)
+	res.SHA = r.BaseSHA
 	e.saveBaselineChecks(context.WithoutCancel(ctx), r, &res)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -343,7 +344,8 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	// does not lose it; saving must not depend on the canceled ctx.
 	saveCtx := context.WithoutCancel(ctx)
 	upsertAttempt(r, AttemptRecord{
-		Number: r.Attempt,
+		Number:   r.Attempt,
+		StartSHA: startSHA,
 		Writer: &TurnRecord{
 			Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution,
 			Transcript: e.saveTurn(saveCtx, r, RoleWriter, prompt, out),
@@ -517,6 +519,7 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
 	recordNotChecked(r, res.NotChecked)
+	res.SHA = r.HeadSHA
 	e.saveChecks(context.WithoutCancel(ctx), r, &res)
 	if err != nil && ctx.Err() != nil {
 		if len(res.Commands) > 0 {
@@ -627,6 +630,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	recordNotChecked(r, raw.NotChecked)
 
 	currentAttempt(r).Review = &ReviewResult{
+		SHA:        r.HeadSHA,
 		Vendor:     r.Config.Reviewer.Vendor,
 		Model:      r.Config.Reviewer.Model,
 		Decision:   raw.Verdict,

@@ -1,0 +1,37 @@
+repo: <repo>
+Run:      fix-add
+Status:   needs_human
+Branch:   sluice/fix-add (<sha>..<sha>)
+Attempt:  2/3
+Goal:     Fix calc.Add so TestAdd passes.
+Checked:   writer fake/fake-writer-v1 — <fake-agent>
+Checked:   reviewer fake/fake-reviewer-v1 — <fake-agent>
+
+Baseline on the unmodified base (<sha>): green=false (1 command(s))
+    - go test ./...: exited 1 (confined <backend>, <dur>)
+              files: baseline-verify-1.out
+  (the task allows a failing base; failures above existed before the writer started)
+
+Attempt 1 (commit <sha>, started from <sha>):
+  writer:     fake/fake-writer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-01-writer.prompt
+  changed:    calc.go
+  verify:     red (1 command(s)) on <sha>
+    - go test ./...: exited 1 (confined <backend>, <dur>)
+              files: attempt-01-verify-1.out
+
+Attempt 2 (commit <sha>, started from <sha>):
+  writer:     fake/fake-writer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-02-writer.prompt
+  changed:    calc.go
+  verify:     green (1 command(s)) on <sha>
+    - go test ./...: exited 0 (confined <backend>, <dur>)
+              files: attempt-02-verify-1.out
+  reviewer:   fake/fake-reviewer-v1 — exited 0 (unconfined, <dur>)
+              files: attempt-02-reviewer.prompt, attempt-02-reviewer.out
+  review:     approve by fake/fake-reviewer-v1 (1 kept, 1 dropped) on <sha>
+    - calc.go:5 addition fixed after failing test
+
+Not checked: missing steering file: docs/missing-notes.md; live vendor API
+
+Transcripts: <repo>/.git/sluice/runs/fix-add/transcripts

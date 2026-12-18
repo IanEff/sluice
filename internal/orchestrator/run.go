@@ -111,6 +111,9 @@ type CommandResult struct {
 
 // VerifyResult records the deterministic verification floor outcome for one attempt.
 type VerifyResult struct {
+	// SHA is the commit the commands ran on. Empty in records written before
+	// it was kept.
+	SHA        string          `json:"sha,omitempty"`
 	Green      bool            `json:"green"`
 	Commands   []CommandResult `json:"commands"`
 	OutputTail string          `json:"output_tail,omitempty"`
@@ -136,6 +139,9 @@ type DroppedFinding struct {
 
 // ReviewResult records the citation-checked outcome of one cross-vendor review turn.
 type ReviewResult struct {
+	// SHA is the commit the reviewer was told to review (the attempt's
+	// checkpoint). Empty in records written before it was kept.
+	SHA        string           `json:"sha,omitempty"`
 	Vendor     string           `json:"vendor"`
 	Model      string           `json:"model"`
 	Decision   VerdictDecision  `json:"decision"`
@@ -147,7 +153,11 @@ type ReviewResult struct {
 // AttemptRecord captures the checkpoint and verification outcomes of one
 // write-verify-review cycle inside a [Run].
 type AttemptRecord struct {
-	Number         int      `json:"number"`
+	Number int `json:"number"`
+	// StartSHA is the checkpoint the writer started from: the base on the
+	// first attempt, the previous attempt's commit after that. Empty in
+	// records written before it was kept.
+	StartSHA       string   `json:"start_sha,omitempty"`
 	CommitSHA      string   `json:"commit_sha,omitempty"`
 	ChangedFiles   []string `json:"changed_files,omitempty"`
 	MaskViolations []string `json:"mask_violations,omitempty"`

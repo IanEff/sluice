@@ -1,0 +1,17 @@
+repo: <repo>
+Run:      fix-add
+Status:   halted
+Branch:   sluice/fix-add (<sha>..<sha>)
+Attempt:  1/3
+Goal:     Fix calc.Add so TestAdd passes.
+Halted:   infra at baselining — the checks already fail on the unmodified base, so a failure later would not show the writer broke anything; fix the base, or set allow_red_base in the task if fixing it is the task
+Cause:    the checks fail on the unmodified base; fix the base (or set allow_red_base in the task), then resume to rerun the baseline (baseline_red)
+Checked:   writer fake/fake-writer-v1 — <fake-agent>
+Checked:   reviewer fake/fake-reviewer-v1 — <fake-agent>
+
+Baseline on the unmodified base (<sha>): green=false (1 command(s))
+    - go test ./...: exited 1 (confined <backend>, <dur>)
+              files: baseline-verify-1.out
+  (the base fails these checks and the task does not allow that; no writer turn ran)
+
+Transcripts: <repo>/.git/sluice/runs/fix-add/transcripts
