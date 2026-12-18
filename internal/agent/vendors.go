@@ -70,7 +70,7 @@ func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 	}
 
 	if !confined {
-		out, err := runTurn(ctx, l.Exec, spec, req)
+		out, err := runTurn(ctx, l.Exec, spec, nil, req)
 		out.NotChecked = []string{UnconfinedNote}
 		return out, err
 	}
@@ -108,7 +108,7 @@ func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec
 		return orchestrator.TurnOutput{}, err
 	}
 	req.Env = sandbox.OverrideEnv(scratch.Env(environ), login.env...)
-	return runTurn(ctx, l.Exec, spec, req)
+	return runTurn(ctx, l.Exec, spec, login.secrets, req)
 }
 
 // TurnPolicy derives the kernel [sandbox.Policy] for one confined turn.

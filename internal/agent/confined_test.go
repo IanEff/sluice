@@ -73,7 +73,7 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 			t.Fatalf("Run called %d times, want 1", len(policies))
 		}
 		scratch := policies[0].WritablePaths[0]
-		want := "home=" + filepath.Join(scratch, "home") + " cfg=" + filepath.Join(scratch, "home", ".claude") + " tok=oat-token ls= ssh=\n"
+		want := "home=" + filepath.Join(scratch, "home") + " cfg=" + filepath.Join(scratch, "home", ".claude") + " tok=[redacted] ls= ssh=\n"
 		if diff := cmp.Diff(want, got.Stdout); diff != "" {
 			t.Errorf("child env mismatch (-want +got):\n%s", diff)
 		}
@@ -295,4 +295,37 @@ func TestTurnPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiveCLIInvoke_KeepsOutput(t *testing.T) {
+	t.Run("Invoke when a turn times out returns what it printed before the deadline", func(t *testing.T) {
+		setupHost(t)
+		stub := writeScript(t, `echo before-hang; echo warn-line >&2; sleep 30`)
+		spec := confinedSpec(t, orchestrator.RoleWriter, "agy", stub)
+		spec.RequireKernelSandbox, spec.Timeout = false, 2*time.Second
+
+		got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), spec)
+		if !errors.Is(err, orchestrator.ErrTurnTimedOut) {
+			t.Fatalf("Invoke() err = %v, want ErrTurnTimedOut", err)
+		}
+		if got.Stdout != "before-hang\n" || got.Stderr != "warn-line\n" {
+			t.Errorf("output = %q / %q, want what the turn printed before it was killed", got.Stdout, got.Stderr)
+		}
+	})
+
+	t.Run("Invoke when a turn prints its API key blanks the key in the kept output", func(t *testing.T) {
+		setupHost(t)
+		t.Setenv("OPENAI_API_KEY", "sk-oai-secret-value")
+		stub := writeScript(t, `echo "key is $OPENAI_API_KEY"; echo "again $OPENAI_API_KEY" >&2`)
+		spec := confinedSpec(t, orchestrator.RoleWriter, "codex", stub)
+		spec.RequireKernelSandbox = false
+
+		got, err := agent.NewRouter(newHost(t, nil)).Invoke(t.Context(), spec)
+		if err != nil {
+			t.Fatalf("Invoke() unexpected err: %v", err)
+		}
+		if got.Stdout != "key is [redacted]\n" || got.Stderr != "again [redacted]\n" {
+			t.Errorf("output = %q / %q, want the key blanked", got.Stdout, got.Stderr)
+		}
+	})
 }

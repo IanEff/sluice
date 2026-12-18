@@ -335,6 +335,16 @@ binary = %q
 		if !strings.Contains(out.String(), "Resumed after a halt at reviewing") {
 			t.Errorf("status lost the halt that was resumed:\n%s", out.String())
 		}
+		for _, want := range []string{"Transcripts: ", "attempt-01-reviewer.out", "attempt-01-reviewer-resume-1.out"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("status output missing %q:\n%s", want, out.String())
+			}
+		}
+		dir := filepath.Join(repoDir, ".git", "sluice", "runs", "resume-me", "transcripts")
+		kept, err := os.ReadFile(filepath.Join(dir, "attempt-01-reviewer.out"))
+		if err != nil || !strings.Contains(string(kept), "not valid json at all") {
+			t.Errorf("first reviewer transcript = %q (err %v), want the chatter that halted the run", kept, err)
+		}
 	})
 }
 

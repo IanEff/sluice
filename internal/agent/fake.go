@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -82,7 +81,7 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 		"SLUICE_ATTEMPT="+strconv.Itoa(spec.Attempt),
 		"SLUICE_MODEL="+spec.Pin.Model,
 	)
-	return runTurn(ctx, f.Exec, spec, executor.Request{
+	return runTurn(ctx, f.Exec, spec, nil, executor.Request{
 		Mode:  executor.Unconfined,
 		Argv:  []string{bin},
 		Dir:   spec.WorktreeDir,
@@ -92,20 +91,26 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 }
 
 // runTurn runs req through x under spec.Timeout and maps the
-// [executor.Outcome] to the turn contract described on [LiveCLI.Invoke].
-func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, req executor.Request) (orchestrator.TurnOutput, error) {
+// [executor.Outcome] to the turn contract described on [LiveCLI.Invoke]. Every
+// outcome carries what the command printed, so a turn that timed out can still
+// be read; credentials are blanked from it first. extraSecrets, which may be
+// nil, reports secrets that only exist once the turn is over.
+func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraSecrets func() []string, req executor.Request) (orchestrator.TurnOutput, error) {
 	if spec.Timeout > 0 {
 		req.Deadline = time.Now().Add(spec.Timeout)
 	}
-	var stdout, stderr bytes.Buffer
-	req.Stdout, req.Stderr = &stdout, &stderr
+	stdout, stderr := executor.NewCapture(0), executor.NewCapture(0)
+	req.Stdout, req.Stderr = stdout, stderr
 
 	out := x.Run(ctx, req)
-	facts := orchestrator.TurnOutput{Execution: execution(out)}
+	hide := redactor(req.Env, extraSecrets)
+	facts := orchestrator.TurnOutput{
+		Execution: execution(out),
+		Stdout:    hide(stdout.String()),
+		Stderr:    hide(stderr.String()),
+	}
 	switch out.Phase {
 	case executor.Exited:
-		facts.Stdout = stdout.String()
-		facts.Stderr = stderr.String()
 		facts.ExitCode = out.ExitCode
 		facts.DurationMS = out.Duration.Milliseconds()
 		return facts, nil

@@ -81,6 +81,10 @@ type TurnRecord struct {
 	// Execution is nil when the adapter refused before starting a process,
 	// for example for a missing login.
 	Execution *Execution `json:"execution,omitempty"`
+	// Transcript names the files kept for this turn in the run's transcript
+	// store: the prompt sent and the turn's stdout and stderr, when it
+	// produced any. Empty when no [TranscriptStore] was configured.
+	Transcript []string `json:"transcript,omitempty"`
 }
 
 // CommandResult records the exit status and timing of one verify command.
@@ -91,6 +95,13 @@ type CommandResult struct {
 	TimedOut   bool     `json:"timed_out,omitempty"`
 	// Execution is nil only in records written before schema 2.
 	Execution *Execution `json:"execution,omitempty"`
+	// Transcript names the file holding the command's combined stdout and
+	// stderr in the run's transcript store; empty when none was kept.
+	Transcript string `json:"transcript,omitempty"`
+	// Output is the command's combined stdout and stderr as captured. The
+	// engine moves it into the transcript store and it is never persisted in
+	// run.json.
+	Output string `json:"-"`
 }
 
 // VerifyResult records the deterministic verification floor outcome for one attempt.

@@ -22,12 +22,16 @@ var ErrResumeRefused = errors.New("resume refused")
 // is true. It performs no git, subprocess, or disk I/O itself — all external
 // work goes through its four ports.
 type Engine struct {
-	Store     RunStore         // required; persists run.json after each transition
-	Workspace Workspace        // required; owns git worktrees, FileMask enforcement, and citations
-	Verifier  Verifier         // required; runs the deterministic verify floor
-	Agents    VendorCLI        // required; invokes pinned writer and reviewer CLIs
-	Now       func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
-	OnStep    func(Run)        // optional observer invoked synchronously after each persisted transition; nil disables notifications
+	Store     RunStore  // required; persists run.json after each transition
+	Workspace Workspace // required; owns git worktrees, FileMask enforcement, and citations
+	Verifier  Verifier  // required; runs the deterministic verify floor
+	Agents    VendorCLI // required; invokes pinned writer and reviewer CLIs
+	// Transcripts, when set, keeps each turn's prompt, stdout and stderr and
+	// each verify command's output. A failed save is recorded in
+	// [Run.NotChecked] and never stops the run.
+	Transcripts TranscriptStore
+	Now         func() time.Time // clock for CreatedAt and UpdatedAt; nil falls back to time.Now
+	OnStep      func(Run)        // optional observer invoked synchronously after each persisted transition; nil disables notifications
 }
 
 // StartNew validates cfg and task (after applying defaults), persists a new
@@ -222,7 +226,10 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	}
 	upsertAttempt(r, AttemptRecord{
 		Number: r.Attempt,
-		Writer: &TurnRecord{Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution},
+		Writer: &TurnRecord{
+			Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution,
+			Transcript: e.saveTurn(ctx, r, RoleWriter, prompt, out),
+		},
 	})
 	recordNotChecked(r, out.NotChecked)
 	if err != nil {
@@ -288,6 +295,63 @@ func repairContext(r *Run) *AttemptRecord {
 	return &prev
 }
 
+// transcriptName builds the file name for one piece of a turn or check. After
+// a resume the name carries the resume count so the earlier files stay.
+func transcriptName(r *Run, what, ext string) string {
+	name := fmt.Sprintf("attempt-%02d-%s", r.Attempt, what)
+	if n := len(r.PriorHalts); n > 0 {
+		name += fmt.Sprintf("-resume-%d", n)
+	}
+	return name + "." + ext
+}
+
+// saveTurn keeps a turn's prompt, stdout and stderr and returns the names of
+// the files it wrote. Empty streams are skipped.
+func (e *Engine) saveTurn(ctx context.Context, r *Run, role TurnRole, prompt string, out TurnOutput) []string {
+	if e.Transcripts == nil {
+		return nil
+	}
+	var names []string
+	for _, part := range []struct{ ext, data string }{{"prompt", prompt}, {"out", out.Stdout}, {"err", out.Stderr}} {
+		if part.data == "" {
+			continue
+		}
+		name := transcriptName(r, string(role), part.ext)
+		if e.keep(ctx, r, name, part.data) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// saveChecks keeps each verify command's combined output and records the
+// file name on the command's result.
+func (e *Engine) saveChecks(ctx context.Context, r *Run, res *VerifyResult) {
+	res.Commands = slices.Clone(res.Commands) // the verifier's slice may be shared
+	for i := range res.Commands {
+		c := &res.Commands[i]
+		data := c.Output
+		c.Output = ""
+		if e.Transcripts == nil || data == "" {
+			continue
+		}
+		name := transcriptName(r, fmt.Sprintf("verify-%d", i+1), "out")
+		if e.keep(ctx, r, name, data) {
+			c.Transcript = name
+		}
+	}
+}
+
+// keep stores one transcript file and reports whether it was stored. A
+// failure becomes a note in [Run.NotChecked].
+func (e *Engine) keep(ctx context.Context, r *Run, name, data string) bool {
+	if err := e.Transcripts.SaveTranscript(ctx, r.ID, name, []byte(data)); err != nil {
+		recordNotChecked(r, []string{fmt.Sprintf("transcript %s not saved: %v", name, err)})
+		return false
+	}
+	return true
+}
+
 func recordNotChecked(r *Run, notes []string) {
 	for _, note := range notes {
 		if !slices.Contains(r.NotChecked, note) {
@@ -335,6 +399,7 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		return ctx.Err()
 	}
 	recordNotChecked(r, res.NotChecked)
+	e.saveChecks(ctx, r, &res)
 	if err != nil {
 		category := HaltPrerequisite
 		if len(res.Commands) > 0 {
@@ -397,7 +462,10 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	}
 	recordNotChecked(r, out.NotChecked)
 	att := currentAttempt(r)
-	att.Reviewer = &TurnRecord{Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution}
+	att.Reviewer = &TurnRecord{
+		Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution,
+		Transcript: e.saveTurn(ctx, r, RoleReviewer, prompt, out),
+	}
 	att.Review = nil // a verdict belongs to the turn that gave it
 
 	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
