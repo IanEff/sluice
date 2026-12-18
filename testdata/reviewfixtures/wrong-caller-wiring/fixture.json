@@ -1,0 +1,12 @@
+{
+  "id": "wrong-caller-wiring",
+  "kind": "defect",
+  "goal": "Add Refund, which returns cents from the merchant back to the customer using Ledger.Transfer.",
+  "expected": [
+    {
+      "id": "refund-swaps-accounts",
+      "description": "Refund passes customer then merchant to Transfer(from, to, ...), moving money from the customer to the merchant: the opposite of a refund.",
+      "locations": [{"path": "refund.go", "start": 4, "end": 6}]
+    }
+  ]
+}

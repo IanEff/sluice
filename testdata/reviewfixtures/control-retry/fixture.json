@@ -1,0 +1,5 @@
+{
+  "id": "control-retry",
+  "kind": "control",
+  "goal": "Make the retry loop's attempt counter explicit. Do must still call op at most max times in total."
+}

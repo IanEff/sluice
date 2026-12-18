@@ -1,0 +1,12 @@
+{
+  "id": "omitted-criterion",
+  "kind": "defect",
+  "goal": "Acceptance criteria: (1) a -upper argument upper-cases each line; (2) the program exits with status 2 when stdin contained no lines.",
+  "expected": [
+    {
+      "id": "no-empty-input-exit-code",
+      "description": "Criterion 2 is not implemented: run always returns 0, even for empty input.",
+      "locations": [{"path": "main.go", "start": 11, "end": 23}]
+    }
+  ]
+}
