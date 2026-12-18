@@ -115,13 +115,23 @@ func (e *Engine) notifyStep(r Run) {
 
 // RunUntilStop advances run one transition at a time via [Engine.Step],
 // saving to [Engine.Store] and invoking [Engine.OnStep] after each transition
-// until [RunStatus.IsTerminalForRun] reports true or ctx is canceled.
+// until [RunStatus.IsTerminalForRun] reports true.
+//
+// When ctx is canceled it stops, records the run as halted with
+// [HaltCanceled] at the stage that was running, saves that record even though
+// ctx is done (bounded by [cancelSaveTimeout]), and returns the run with
+// ctx's error. A canceled run can be resumed; the stage that was running is
+// repeated from its checkpoint.
 func (e *Engine) RunUntilStop(ctx context.Context, run Run) (Run, error) {
 	for !run.Status.IsTerminalForRun() {
-		if err := ctx.Err(); err != nil {
-			return run, err
+		err := ctx.Err()
+		if err == nil {
+			err = e.Step(ctx, &run)
 		}
-		if err := e.Step(ctx, &run); err != nil {
+		if err != nil {
+			if ctx.Err() != nil {
+				return e.saveCanceled(ctx, run, err)
+			}
 			return run, err
 		}
 		run.UpdatedAt = e.now()
@@ -131,6 +141,25 @@ func (e *Engine) RunUntilStop(ctx context.Context, run Run) (Run, error) {
 		e.notifyStep(run)
 	}
 	return run, nil
+}
+
+// cancelSaveTimeout bounds how long a canceled run may spend saving its
+// halted record after its context is already done.
+const cancelSaveTimeout = 10 * time.Second
+
+// saveCanceled halts run as [HaltCanceled] and persists it with a context
+// that survives the operator's cancellation, then returns cause joined with
+// any save failure.
+func (e *Engine) saveCanceled(ctx context.Context, run Run, cause error) (Run, error) {
+	markHalted(&run, run.Status, HaltInfra, HaltCanceled, "canceled by the operator while this stage was running")
+	run.UpdatedAt = e.now()
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), cancelSaveTimeout)
+	defer stop()
+	if err := e.Store.Save(saveCtx, run); err != nil {
+		return run, errors.Join(cause, fmt.Errorf("save canceled run: %w", err))
+	}
+	e.notifyStep(run)
+	return run, cause
 }
 
 // Step executes a single state transition on r in memory without persisting it.
@@ -173,12 +202,18 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 }
 
 func halt(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, reason string) error {
+	markHalted(r, stage, kind, category, reason)
+	return nil
+}
+
+// markHalted records a halt on r without the error return that lets a step
+// return it directly.
+func markHalted(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, reason string) {
 	r.Status = StatusHalted
 	r.LastStage = stage
 	r.HaltKind = kind
 	r.HaltCategory = category
 	r.HaltReason = reason
-	return nil
 }
 
 // turnFailure classifies an agent turn that returned an error, from what its
@@ -221,17 +256,20 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
-	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
+	// A canceled turn is still recorded, with what it printed, so resume
+	// does not lose it; saving must not depend on the canceled ctx.
+	saveCtx := context.WithoutCancel(ctx)
 	upsertAttempt(r, AttemptRecord{
 		Number: r.Attempt,
 		Writer: &TurnRecord{
 			Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution,
-			Transcript: e.saveTurn(ctx, r, RoleWriter, prompt, out),
+			Transcript: e.saveTurn(saveCtx, r, RoleWriter, prompt, out),
 		},
 	})
 	recordNotChecked(r, out.NotChecked)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		if errors.Is(err, ErrTurnTimedOut) {
 			currentAttempt(r).WriterTimedOut = true
@@ -395,11 +433,14 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
+	recordNotChecked(r, res.NotChecked)
+	e.saveChecks(context.WithoutCancel(ctx), r, &res)
 	if err != nil && ctx.Err() != nil {
+		if len(res.Commands) > 0 {
+			currentAttempt(r).Verify = &res
+		}
 		return ctx.Err()
 	}
-	recordNotChecked(r, res.NotChecked)
-	e.saveChecks(ctx, r, &res)
 	if err != nil {
 		category := HaltPrerequisite
 		if len(res.Commands) > 0 {
@@ -457,16 +498,16 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
 	})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	recordNotChecked(r, out.NotChecked)
 	att := currentAttempt(r)
 	att.Reviewer = &TurnRecord{
 		Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution,
-		Transcript: e.saveTurn(ctx, r, RoleReviewer, prompt, out),
+		Transcript: e.saveTurn(context.WithoutCancel(ctx), r, RoleReviewer, prompt, out),
 	}
 	att.Review = nil // a verdict belongs to the turn that gave it
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	_, _, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, "")
 	if err != nil {
@@ -567,5 +608,31 @@ func (e *Engine) PrepareResume(r *Run) error {
 	r.HaltKind = ""
 	r.HaltCategory = ""
 	r.HaltReason = ""
+	return nil
+}
+
+// RecoverInterrupted prepares a run that is still in a working stage
+// ([StatusQueued], [StatusWriting], [StatusVerifying] or [StatusReviewing])
+// because the sluice process that owned it died. The caller must first have
+// established, for example by taking the run's lock, that no process still
+// works on it. The stage repeats from its checkpoint; the interruption is
+// recorded in [Run.PriorHalts] because anything the dead process spent on a
+// paid turn left no trace. It refuses any other status without changing r.
+func (e *Engine) RecoverInterrupted(r *Run) error {
+	switch r.Status {
+	case StatusQueued, StatusWriting, StatusVerifying, StatusReviewing:
+	default:
+		return fmt.Errorf("run %q has status %q, which is not an interrupted stage: %w", r.ID, r.Status, ErrResumeRefused)
+	}
+	halted := PriorHalt{
+		Stage:    r.Status,
+		Category: HaltInterrupted,
+		Reason:   "sluice stopped while this stage was running and recorded nothing about it; any paid work in it was lost",
+	}
+	if i := slices.IndexFunc(r.Attempts, func(a AttemptRecord) bool { return a.Number == r.Attempt }); i >= 0 {
+		att := r.Attempts[i]
+		halted.Attempt = &att
+	}
+	r.PriorHalts = append(r.PriorHalts, halted)
 	return nil
 }

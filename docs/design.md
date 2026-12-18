@@ -80,7 +80,7 @@ stateDiagram-v2
 
 **Backpressure.** Before creating a run, `Engine.StartNew` counts runs in `needs_human`. At `max_needs_human` (default `2`) it refuses with exit `2` and reports how many runs are awaiting review. This is the open-PR rule from `cyberwitchery`: throughput is tied to how fast a person reviews.
 
-**Resume.** `sluice resume` accepts only a run halted as `infra` and restarts it at `LastStage` (`writing` if unset). A `code` halt is refused, because resuming it would spend past the attempt budget or repeat a veto. Each resume first copies the halt and the current attempt into `prior_halts`. A run left in `writing` because the process died mid-turn cannot be resumed yet. The design resets such a run to its last checkpoint, or to `BaseSHA` on attempt 1, and reruns the writer; that path is not wired (§9).
+**Resume.** `sluice resume` accepts only a run halted as `infra` and restarts it at `LastStage` (`writing` if unset). A `code` halt is refused, because resuming it would spend past the attempt budget or repeat a veto. Each resume first copies the halt and the current attempt into `prior_halts`. An operator interrupt (Ctrl-C, SIGTERM, SIGHUP) halts the run as `canceled` and keeps the partial output. A run whose process died (killed, crashed) is still in its working stage; because every command holds `<run>/run.lock` while sluice works, a free lock on such a run proves no sluice process owns it, and `resume` records an `interrupted` entry in `prior_halts` and repeats the stage from its checkpoint. Not yet handled: a writer left running by a killed sluice, a checkpoint commit made before its save, and a half-provisioned worktree (§9).
 
 ## 4. CLI and exit contract
 
@@ -229,7 +229,7 @@ The [evaluation contract](evaluation.md) is the acceptance plan. These changes a
 
 1. **Finish transcripts.** Each turn's prompt, stdout and stderr and each check's whole output are kept under the run's `transcripts/` directory, credentials blanked, 64 MiB per stream, never deleted by `drop`. Still open: output of a turn canceled mid-run, a pruning command, and fixtures for the redaction rules.
 2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
-3. **Recover deliberately.** Reconcile effects with durable state and record an operator's authorization to spend more (today `resume` refuses those halts outright). A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
+3. **Recover deliberately.** Cancellation and process death are recoverable (§3). Still to do: reconcile a checkpoint committed before its save, a half-provisioned worktree, and a writer left running by a killed sluice; and record an operator's authorization to spend more (today `resume` refuses those halts outright). A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
 5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Transcripts are kept separately from the record (item 1); `status` lists the files but does not yet show the baseline or mark stale evidence.
 

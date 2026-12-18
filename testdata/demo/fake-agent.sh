@@ -69,6 +69,28 @@ EOF
     fi
     ;;
 
+  slow-cancel)
+    if [ "$SLUICE_ROLE" = "writer" ]; then
+      marker="$common_dir/sluice/slow-cancel.once"
+      if [ ! -f "$marker" ]; then
+        mkdir -p "$(dirname "$marker")"
+        : > "$marker"
+        printf 'started slow work\n'
+        sleep 4
+      fi
+      cat > calc.go <<'EOF'
+package calc
+
+// Add returns the sum of a and b.
+func Add(a, b int) int {
+	return a + b
+}
+EOF
+    else
+      printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+    fi
+    ;;
+
   *)
     printf 'fake-agent.sh: unknown demo task id %s\n' "$task_id" >&2
     exit 1

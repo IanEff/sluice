@@ -44,6 +44,8 @@ const (
 	HaltScope        HaltCategory = "scope"           // a turn changed paths outside its FileMask
 	HaltNoChange     HaltCategory = "no_change"       // a writer turn left the checkpoint unchanged
 	HaltBudget       HaltCategory = "budget"          // [Config.MaxAttempts] was used up
+	HaltCanceled     HaltCategory = "canceled"        // the operator interrupted sluice (Ctrl-C, SIGTERM, SIGHUP) while the stage ran
+	HaltInterrupted  HaltCategory = "interrupted"     // sluice died mid-stage (killed or crashed) and nothing recorded how far it got; set on resume
 )
 
 // ExecOutcome is how a process sluice started for a turn or check ended.
