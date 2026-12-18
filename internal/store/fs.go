@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
@@ -154,14 +155,29 @@ func decodeRun(data []byte) (orchestrator.Run, error) {
 	}
 }
 
-// runV1 is the schema-1 persisted shape: the current [orchestrator.Run] plus
-// the require_kernel_sandbox field that records written before
-// allow_unsandboxed carried. Its Config shadows the embedded Run.Config.
-// Because it embeds the current Run, it also accepts the evidence fields
-// schema 2 added; no schema-1 writer produced them.
+// runV1 is the frozen schema-1 persisted shape. It lists every field a
+// schema-1 writer produced and nothing else, so a schema-1 record carrying a
+// field schema 2 added (halt_category, prior_halts, a turn record, a command's
+// execution) fails to decode instead of loading silently. It does not embed
+// [orchestrator.Run], so later changes to that type cannot widen schema 1.
 type runV1 struct {
-	orchestrator.Run
-	Config configV1 `json:"config"`
+	SchemaVersion int                    `json:"schema_version"`
+	ID            string                 `json:"id"`
+	CreatedAt     time.Time              `json:"created_at"`
+	UpdatedAt     time.Time              `json:"updated_at"`
+	Status        orchestrator.RunStatus `json:"status"`
+	LastStage     orchestrator.RunStatus `json:"last_stage,omitempty"`
+	HaltKind      orchestrator.HaltKind  `json:"halt_kind,omitempty"`
+	HaltReason    string                 `json:"halt_reason,omitempty"`
+	Config        configV1               `json:"config"`
+	Task          orchestrator.Task      `json:"task"`
+	Branch        string                 `json:"branch"`
+	WorktreeDir   string                 `json:"worktree_dir"`
+	BaseSHA       string                 `json:"base_sha"`
+	HeadSHA       string                 `json:"head_sha"`
+	Attempt       int                    `json:"attempt"`
+	Attempts      []attemptV1            `json:"attempts"`
+	NotChecked    []string               `json:"not_checked"`
 }
 
 type configV1 struct {
@@ -169,6 +185,29 @@ type configV1 struct {
 	// RequireKernelSandbox is nil when the record omits the field, which a
 	// pre-allow_unsandboxed sluice did whenever it was false.
 	RequireKernelSandbox *bool `json:"require_kernel_sandbox"`
+}
+
+type attemptV1 struct {
+	Number         int                        `json:"number"`
+	CommitSHA      string                     `json:"commit_sha,omitempty"`
+	ChangedFiles   []string                   `json:"changed_files,omitempty"`
+	MaskViolations []string                   `json:"mask_violations,omitempty"`
+	WriterTimedOut bool                       `json:"writer_timed_out,omitempty"`
+	Verify         *verifyV1                  `json:"verify,omitempty"`
+	Review         *orchestrator.ReviewResult `json:"review,omitempty"`
+}
+
+type verifyV1 struct {
+	Green      bool        `json:"green"`
+	Commands   []commandV1 `json:"commands"`
+	OutputTail string      `json:"output_tail,omitempty"`
+}
+
+type commandV1 struct {
+	Argv       []string `json:"argv"`
+	ExitCode   int      `json:"exit_code"`
+	DurationMS int64    `json:"duration_ms"`
+	TimedOut   bool     `json:"timed_out,omitempty"`
 }
 
 // decodeV2 reads the schema-2 shape, which is the current [orchestrator.Run]
@@ -193,29 +232,96 @@ func decodeV1(data []byte) (orchestrator.Run, error) {
 	if legacy := v.Config.RequireKernelSandbox; legacy != nil && *legacy && v.Config.AllowUnsandboxed {
 		return orchestrator.Run{}, fmt.Errorf("config sets both require_kernel_sandbox and allow_unsandboxed: %w", ErrContradictoryRecord)
 	}
-	r := v.Run
-	r.Config = v.Config.Config
+	r := orchestrator.Run{
+		SchemaVersion: v.SchemaVersion,
+		ID:            v.ID,
+		CreatedAt:     v.CreatedAt,
+		UpdatedAt:     v.UpdatedAt,
+		Status:        v.Status,
+		LastStage:     v.LastStage,
+		HaltKind:      v.HaltKind,
+		HaltReason:    v.HaltReason,
+		Config:        v.Config.Config,
+		Task:          v.Task,
+		Branch:        v.Branch,
+		WorktreeDir:   v.WorktreeDir,
+		BaseSHA:       v.BaseSHA,
+		HeadSHA:       v.HeadSHA,
+		Attempt:       v.Attempt,
+		NotChecked:    v.NotChecked,
+	}
+	if v.Attempts != nil {
+		r.Attempts = make([]orchestrator.AttemptRecord, 0, len(v.Attempts))
+	}
+	for _, a := range v.Attempts {
+		rec := orchestrator.AttemptRecord{
+			Number:         a.Number,
+			CommitSHA:      a.CommitSHA,
+			ChangedFiles:   a.ChangedFiles,
+			MaskViolations: a.MaskViolations,
+			WriterTimedOut: a.WriterTimedOut,
+			Review:         a.Review,
+		}
+		if a.Verify != nil {
+			vr := &orchestrator.VerifyResult{Green: a.Verify.Green, OutputTail: a.Verify.OutputTail}
+			if a.Verify.Commands != nil {
+				vr.Commands = make([]orchestrator.CommandResult, 0, len(a.Verify.Commands))
+			}
+			for _, c := range a.Verify.Commands {
+				vr.Commands = append(vr.Commands, orchestrator.CommandResult{
+					Argv: c.Argv, ExitCode: c.ExitCode, DurationMS: c.DurationMS, TimedOut: c.TimedOut,
+				})
+			}
+			rec.Verify = vr
+		}
+		r.Attempts = append(r.Attempts, rec)
+	}
 	return r, nil
 }
 
 // List loads every run under the root, sorted by CreatedAt then ID. Directories
 // without a run.json are skipped. Any unreadable record fails the whole call,
 // naming its path — callers count runs for admission, and a count that skips
-// a record could admit past capacity.
+// a record could admit past capacity. Use [Store.ListReadable] for display.
 func (s *Store) List(ctx context.Context) ([]orchestrator.Run, error) {
+	runs, bad, err := s.ListReadable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("list runs: %w", bad[0].Err)
+	}
+	return runs, nil
+}
+
+// UnreadableRun names a run directory whose run.json could not be loaded.
+type UnreadableRun struct {
+	// ID is the run directory name.
+	ID string
+	// Err is the [Store.Load] error, which names the run.json path.
+	Err error
+}
+
+// ListReadable loads every readable run under the root, sorted like
+// [Store.List], and reports each record that failed to load instead of
+// failing the call. It is for display only: admission must use [Store.List],
+// because a count that skips an unreadable record could admit past capacity.
+// The error is non-nil only when the root itself cannot be read or ctx ends.
+func (s *Store) ListReadable(ctx context.Context) ([]orchestrator.Run, []UnreadableRun, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 
 	entries, err := os.ReadDir(s.rootDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	var runs []orchestrator.Run
+	var bad []UnreadableRun
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -225,17 +331,20 @@ func (s *Store) List(ctx context.Context) ([]orchestrator.Run, error) {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("list runs: %w", err)
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			bad = append(bad, UnreadableRun{ID: entry.Name(), Err: err})
+			continue
 		}
 		runs = append(runs, r)
-
 	}
 
 	slices.SortFunc(runs, func(a, b orchestrator.Run) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 
-	return runs, nil
+	return runs, bad, nil
 }
 
 func validateID(id string) error {

@@ -38,7 +38,7 @@ model  = "gemini-2.5-pro"
 				Verify:         [][]string{{"go", "test", "./..."}},
 				Writer:         orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
 				Reviewer:       orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
-				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
+				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    2,
 				MaxNeedsHuman:  2,
@@ -159,6 +159,36 @@ model  = "claude-opus-4-6"
 			_, err := config.DecodeConfig(strings.NewReader(tc.toml))
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("DecodeConfig() err = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDecodeConfig_RetiredKey(t *testing.T) {
+	t.Parallel()
+
+	for name, value := range map[string]string{
+		"DecodeConfig when the retired require_kernel_sandbox key is true names allow_unsandboxed":  "true",
+		"DecodeConfig when the retired require_kernel_sandbox key is false names allow_unsandboxed": "false",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			raw := "verify = [[\"go\", \"test\"]]\nrequire_kernel_sandbox = " + value + "\n" + `
+[writer]
+vendor = "claude"
+model  = "claude-sonnet-4-6"
+
+[reviewer]
+vendor = "agy"
+model  = "gemini-2.5-pro"
+`
+			_, err := config.DecodeConfig(strings.NewReader(raw))
+			if !errors.Is(err, orchestrator.ErrInvalidConfig) {
+				t.Fatalf("DecodeConfig() err = %v, want %v", err, orchestrator.ErrInvalidConfig)
+			}
+			if !strings.Contains(err.Error(), "allow_unsandboxed") || strings.Contains(err.Error(), "unknown config key") {
+				t.Errorf("DecodeConfig() err = %q, want it to name allow_unsandboxed and not call the key unknown", err)
 			}
 		})
 	}

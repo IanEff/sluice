@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -111,6 +113,7 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sluice run: %v\n", err)
 		return 2
 	}
+	announceRepo(stdout, ws)
 	cfgPath, err := config.ResolveConfigPath(ws.RepoRoot(), ws.CommonDir(), *cfgOverride)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice run: %v\n", err)
@@ -141,14 +144,15 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if done {
 		return code
 	}
-	_, st, err := openEnv(ctx, repoDir)
+	ws, st, err := openEnv(ctx, repoDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice status: %v\n", err)
 		return 2
 	}
+	announceRepo(stdout, ws)
 
 	if id != "" {
-		r, err := st.Load(ctx, id)
+		r, err := loadRun(ctx, ws, st, id)
 		if err != nil {
 			fmt.Fprintf(stderr, "sluice status: %v\n", err)
 			return 2
@@ -160,12 +164,18 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 
-	runs, err := st.List(ctx)
+	runs, unreadable, err := st.ListReadable(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice status: %v\n", err)
 		return 2
 	}
 	printRunTable(stdout, runs)
+	for _, u := range unreadable {
+		fmt.Fprintf(stderr, "sluice status: run %q is unreadable: %v\n", u.ID, u.Err)
+	}
+	if len(unreadable) > 0 {
+		return 2
+	}
 	return 0
 }
 
@@ -179,7 +189,8 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
-	r, err := st.Load(ctx, id)
+	announceRepo(stdout, ws)
+	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
@@ -215,7 +226,8 @@ func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sluice land: %v\n", err)
 		return 2
 	}
-	r, err := st.Load(ctx, id)
+	announceRepo(stdout, ws)
+	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice land: %v\n", err)
 		return 2
@@ -250,7 +262,8 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
 		return 2
 	}
-	r, err := st.Load(ctx, id)
+	announceRepo(stdout, ws)
+	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
 		return 2
@@ -273,6 +286,22 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "[%s] dropped\n", r.ID)
 	return 0
+}
+
+// announceRepo tells the operator which repository a command resolved, since
+// -repo defaults to the current directory and a run id means nothing without it.
+func announceRepo(w io.Writer, ws *workspace.Git) {
+	fmt.Fprintf(w, "repo: %s\n", ws.RepoRoot())
+}
+
+// loadRun loads run id, naming the repository searched when no such run
+// exists instead of surfacing the missing file path.
+func loadRun(ctx context.Context, ws *workspace.Git, st *store.Store, id string) (orchestrator.Run, error) {
+	r, err := st.Load(ctx, id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return orchestrator.Run{}, fmt.Errorf("no run named %q in %s; pass -repo to name another repository", id, ws.RepoRoot())
+	}
+	return r, err
 }
 
 func openEnv(ctx context.Context, repoDir string) (*workspace.Git, *store.Store, error) {
@@ -424,6 +453,8 @@ Examples:
 
 Prints a summary table of all recorded runs sorted by creation time, or prints
 the per-attempt commit, verify, citation-checked review, and halt details for <id>.
+Every command first prints the repository it resolved. An unreadable run record
+is named on stderr (exit 2) while the readable runs are still listed.
 
 Flags:
   -repo <dir>     Path inside target git repository (default ".")
@@ -496,8 +527,10 @@ func printStep(w io.Writer, r orchestrator.Run) {
 		fmt.Fprintf(w, "[%s] queued\n", r.ID)
 	case orchestrator.StatusWriting:
 		detail := fmt.Sprintf("branch %s", r.Branch)
-		if r.Attempt > 1 && len(r.Attempts) > 0 {
-			prev := r.Attempts[len(r.Attempts)-1]
+		// The reason belongs to the attempt just before this one; on a resume the
+		// current attempt may already have a record of its own.
+		if i := slices.IndexFunc(r.Attempts, func(a orchestrator.AttemptRecord) bool { return a.Number == r.Attempt-1 }); r.Attempt > 1 && i >= 0 {
+			prev := r.Attempts[i]
 			switch {
 			case prev.WriterTimedOut:
 				detail = "writer timed out -> retrying writer"
