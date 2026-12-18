@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -30,8 +31,11 @@ import (
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	// After the first signal, restore default handling so a second one ends
+	// the process at once if cleanup hangs.
+	context.AfterFunc(ctx, stop)
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -130,6 +134,13 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	release, err := st.Lock(task.ID)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice run: %v\n", err)
+		return 2
+	}
+	defer release()
+
 	eng, err := newEngine(ws, st, stdout)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice run: %v\n", err)
@@ -158,6 +169,9 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			return 2
 		}
 		printRunDetail(stdout, r)
+		if !r.Status.IsTerminalForRun() && !st.InUse(id) {
+			fmt.Fprintf(stdout, "\nNo sluice process is working on this run; it was interrupted in %s. `sluice resume %s` repeats that stage.\n", r.Status, id)
+		}
 		if _, err := os.Stat(st.TranscriptDir(id)); err == nil {
 			fmt.Fprintf(stdout, "\nTranscripts: %s\n", st.TranscriptDir(id))
 		}
@@ -190,6 +204,12 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 2
 	}
 	announceRepo(stdout, ws)
+	release, err := st.Lock(id)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
+		return 2
+	}
+	defer release()
 	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
@@ -201,7 +221,13 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
-	if err := eng.PrepareResume(&r); err != nil {
+	// Holding the lock proves no live process works on the run, so a run
+	// still in a working stage belongs to a process that died.
+	prepare := eng.PrepareResume
+	if !r.Status.IsTerminalForRun() {
+		prepare = eng.RecoverInterrupted
+	}
+	if err := prepare(&r); err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
@@ -227,6 +253,12 @@ func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	announceRepo(stdout, ws)
+	release, err := st.Lock(id)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice land: %v\n", err)
+		return 2
+	}
+	defer release()
 	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice land: %v\n", err)
@@ -263,6 +295,12 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	announceRepo(stdout, ws)
+	release, err := st.Lock(id)
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+		return 2
+	}
+	defer release()
 	r, err := loadRun(ctx, ws, st, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
@@ -334,6 +372,10 @@ func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) (*orchestra
 }
 
 func exitCodeForRun(r orchestrator.Run, err error, stderr io.Writer) int {
+	if errors.Is(err, context.Canceled) && r.Status == orchestrator.StatusHalted {
+		fmt.Fprintf(stderr, "sluice: canceled during %s; run %q is saved as halted, and `sluice resume %s` repeats that stage\n", r.LastStage, r.ID, r.ID)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice: %v\n", err)
 		return 2
@@ -588,7 +630,7 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 		}
 	}
 	for _, halted := range r.PriorHalts {
-		fmt.Fprintf(w, "\nResumed after a halt at %s — %s\n", halted.Stage, halted.Reason)
+		fmt.Fprintf(w, "\nResumed after a halt at %s (%s) — %s\n", halted.Stage, halted.Category, halted.Reason)
 		if halted.Attempt != nil {
 			printAttempt(w, *halted.Attempt)
 		}
@@ -649,6 +691,8 @@ func printFiles(w io.Writer, names []string) {
 // code, the environment, or a decision about more attempts needs attention.
 var haltCauses = map[orchestrator.HaltCategory]string{
 	orchestrator.HaltWorkspace:    "a git or worktree operation failed; check the repository",
+	orchestrator.HaltCanceled:     "you interrupted sluice; `sluice resume` repeats the stage that was running",
+	orchestrator.HaltInterrupted:  "sluice died mid-stage; `sluice resume` repeats it",
 	orchestrator.HaltPrerequisite: "refused before anything started; fix the login, sandbox, or config",
 	orchestrator.HaltNotStarted:   "a command never ran, so the code was not evaluated; fix the environment",
 	orchestrator.HaltAgentFailed:  "an agent CLI ran and failed",
