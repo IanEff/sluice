@@ -634,7 +634,7 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 		}
 	}
 	for _, p := range r.Preflight {
-		fmt.Fprintf(w, "Checked:   %s %s/%s — %s %s\n", p.Role, p.Vendor, p.Model, p.Binary, p.Version)
+		fmt.Fprintf(w, "Checked:   %s %s/%s — %s\n", p.Role, p.Vendor, p.Model, strings.TrimSpace(p.Binary+" "+p.Version))
 	}
 	if b := r.Baseline; b != nil {
 		fmt.Fprintf(w, "\nBaseline on the unmodified base (%s): green=%t (%d command(s))\n", shortSHA(b.SHA), b.Verify.Green, len(b.Verify.Commands))
@@ -644,26 +644,39 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 				printFiles(w, []string{c.Transcript})
 			}
 		}
-		if !b.Verify.Green {
+		switch {
+		case b.Verify.Green:
+		case r.Task.AllowRedBase:
 			fmt.Fprintln(w, "  (the task allows a failing base; failures above existed before the writer started)")
+		default:
+			fmt.Fprintln(w, "  (the base fails these checks and the task does not allow that; no writer turn ran)")
 		}
 	}
 	for _, halted := range r.PriorHalts {
 		fmt.Fprintf(w, "\nResumed after a halt at %s (%s) — %s\n", halted.Stage, halted.Category, halted.Reason)
 		if halted.Attempt != nil {
-			printAttempt(w, *halted.Attempt)
+			printAttempt(w, *halted.Attempt, "as it stood at that halt")
 		}
 	}
 	for _, att := range r.Attempts {
-		printAttempt(w, att)
+		printAttempt(w, att, "")
 	}
 	if len(r.NotChecked) > 0 {
 		fmt.Fprintf(w, "\nNot checked: %s\n", strings.Join(r.NotChecked, "; "))
 	}
 }
 
-func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
-	fmt.Fprintf(w, "\nAttempt %d (commit %s):\n", att.Number, shortSHA(att.CommitSHA))
+// printAttempt prints one attempt's evidence; when asOf is not empty it
+// labels the block as an earlier snapshot rather than the current record.
+func printAttempt(w io.Writer, att orchestrator.AttemptRecord, asOf string) {
+	started := ""
+	if att.StartSHA != "" {
+		started = ", started from " + shortSHA(att.StartSHA)
+	}
+	if asOf != "" {
+		asOf = " " + asOf
+	}
+	fmt.Fprintf(w, "\nAttempt %d%s (commit %s%s):\n", att.Number, asOf, shortSHA(att.CommitSHA), started)
 	if att.Writer != nil {
 		fmt.Fprintf(w, "  writer:     %s/%s — %s\n", att.Writer.Vendor, att.Writer.Model, describeExecution(att.Writer.Execution))
 		printFiles(w, att.Writer.Transcript)
@@ -678,7 +691,7 @@ func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
 		fmt.Fprintf(w, "  violations: %s\n", strings.Join(att.MaskViolations, ", "))
 	}
 	if att.Verify != nil {
-		fmt.Fprintf(w, "  verify:     green=%t (%d command(s))\n", att.Verify.Green, len(att.Verify.Commands))
+		fmt.Fprintf(w, "  verify:     %s (%d command(s))%s\n", verifyWord(att.Verify), len(att.Verify.Commands), evidenceNote(att.Verify.SHA, att.CommitSHA))
 		for _, c := range att.Verify.Commands {
 			fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
 			if c.Transcript != "" {
@@ -691,12 +704,40 @@ func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
 		printFiles(w, att.Reviewer.Transcript)
 	}
 	if att.Review != nil {
-		fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)\n",
-			att.Review.Decision, att.Review.Vendor, att.Review.Model, len(att.Review.Kept), len(att.Review.Dropped))
+		fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)%s\n",
+			att.Review.Decision, att.Review.Vendor, att.Review.Model, len(att.Review.Kept), len(att.Review.Dropped),
+			evidenceNote(att.Review.SHA, att.CommitSHA))
 		for _, f := range att.Review.Kept {
 			fmt.Fprintf(w, "    - %s:%d %s\n", f.Path, f.Line, f.Claim)
 		}
 	}
+}
+
+// verifyWord says how a verify result ended. A floor that was cut short by a
+// cancel or a failure to start did not finish, so it is not called red.
+func verifyWord(v *orchestrator.VerifyResult) string {
+	if v.Green {
+		return "green"
+	}
+	for _, c := range v.Commands {
+		if c.Execution != nil && c.Execution.Outcome == orchestrator.ExecCanceled {
+			return "not finished (canceled)"
+		}
+	}
+	return "red"
+}
+
+// evidenceNote says which commit a result covers, and flags a result that
+// covers a different commit than the attempt's checkpoint or that predates
+// the record of which commit it covered.
+func evidenceNote(evaluated, checkpoint string) string {
+	switch {
+	case evaluated == "":
+		return " [commit not recorded: older record]"
+	case checkpoint != "" && evaluated != checkpoint:
+		return fmt.Sprintf(" [STALE: covers %s, not this attempt's commit]", shortSHA(evaluated))
+	}
+	return " on " + shortSHA(evaluated)
 }
 
 // printFiles lists the transcript files kept for a turn or check.

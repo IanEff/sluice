@@ -145,7 +145,7 @@ Schema 2 records a `HaltCategory` on every halt and an `Execution` (mode, backen
 
 The store reads schema 1 and schema 2 and writes schema 2. Schema-1 configs can contain `require_kernel_sandbox`; whatever its value, the loaded run requires confinement unless the record also sets `allow_unsandboxed`, and `true` with `allow_unsandboxed` is rejected as contradictory. Schema 1 decodes into a frozen shape, so a schema-1 record carrying a schema-2 field is rejected like any unknown field. Unknown fields and unsupported versions are rejected with the file named. One unreadable record still blocks admission, on purpose; `sluice status` lists the readable runs and names the bad file. A `sluice.toml` with the old `require_kernel_sandbox` key is rejected with an error that names `allow_unsandboxed`.
 
-Test hand-reviewed historical fixtures through load, list, status, eligible resume, admission alongside history and save/reload. Golden-test successful, halted and resumed status after reopening the store, including a later check failing to start after an earlier one completed.
+Test hand-reviewed historical fixtures through load, list, status, eligible resume, admission alongside history and save/reload. Golden-test successful, halted and resumed status after reopening the store, including a later check failing to start after an earlier one completed (the first three are in `cmd/sluice/testdata/status/`; the check-failing-to-start case is covered by the attribution tests).
 
 ## Recovery matrix (B2)
 

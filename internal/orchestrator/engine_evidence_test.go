@@ -107,7 +107,9 @@ func TestEngineHaltEvidence(t *testing.T) {
 		if got.HaltCategory != orchestrator.HaltNotStarted || got.LastStage != orchestrator.StatusVerifying {
 			t.Errorf("halt = %+v, want not_started at verifying", halted(got))
 		}
-		if diff := cmp.Diff(&partial, got.Attempts[0].Verify); diff != "" {
+		want := partial
+		want.SHA = "commit-1" // the commit the partial floor ran on
+		if diff := cmp.Diff(&want, got.Attempts[0].Verify); diff != "" {
 			t.Errorf("Attempts[0].Verify mismatch (-want +got):\n%s", diff)
 		}
 	})

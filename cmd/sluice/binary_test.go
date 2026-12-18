@@ -56,8 +56,8 @@ allow_red_base = true
 		}
 		for _, want := range []string{
 			"Attempt:  2/3",
-			"verify:     green=false",
-			"verify:     green=true",
+			"verify:     red",
+			"verify:     green",
 			"(1 kept, 1 dropped)",
 			wantNotChecked,
 		} {
