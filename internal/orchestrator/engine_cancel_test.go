@@ -48,7 +48,7 @@ func TestEngineCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			sink := &recordingTranscripts{}
-			agents := &cancelingAgents{stubAgents: stubAgents{reviewOutputs: []string{approve}}, cancel: cancel, role: tc.role}
+			agents := &cancelingAgents{reviewOutputs: []string{approve}, cancel: cancel, role: tc.role}
 			eng := transcriptEngine(sink, &agents.stubAgents, &stubVerifier{})
 			eng.Agents = agents
 
