@@ -62,19 +62,49 @@ Run the configured checks on the clean `BaseSHA` under the same execution contra
 
 ### Evidence of support
 
-This is the evidence reported for the current branch, not a promise of parity. An adapter test proves wiring, not live capability. A skipped backend test is not a backend pass.
+Each cell names what exists, and a dash means nothing does. Only a CI log or a recorded run counts. A skipped test is not a pass, and an adapter test proves wiring, not live capability.
 
-| Configuration | Evidence available | Still needed |
+Column meanings:
+
+- **Rendered args:** unit tests on the argument list or profile text sluice builds, with nothing executed.
+- **Doubles:** the scripted fake agent or a scripted verdict stands in for the vendor.
+- **Real backend:** the kernel sandbox actually ran. CI means the `ci` (Ubuntu, bwrap) or `seatbelt` (macOS) job in [ci.yml](../.github/workflows/ci.yml), which sets `SLUICE_REQUIRE_SANDBOX=1` so a missing sandbox fails instead of skipping.
+- **Live vendor:** a real CLI turn, run by hand under the sandbox.
+- **End to end:** a full write, verify, review run on a real repository.
+
+| Backend | Vendor | Role | Rendered args | Doubles | Real backend | Live vendor | End to end |
+|---|---|---|---|---|---|---|---|
+| Seatbelt (macOS) | codex | writer | yes | yes | CI, and local | canary, CLI 0.178.0, 12 of 12 escapes blocked | codex writing, codex reviewing, one forced repair passed (2026-12-16, `allow_same_vendor`) |
+| Seatbelt (macOS) | codex | reviewer | yes | yes | CI, and local | same run as above | same run as above |
+| Seatbelt (macOS) | claude | writer | yes | yes | CI, and local | no login on the test machine | none |
+| Seatbelt (macOS) | claude | reviewer | yes | yes | CI, and local | no login on the test machine | none |
+| Seatbelt (macOS) | agy | writer | yes | yes | CI, and local | no login on the test machine | none |
+| Seatbelt (macOS) | agy | reviewer | yes | yes | CI, and local | no login on the test machine | none |
+| bubblewrap (Linux) | codex | writer | yes | yes | CI | none | none |
+| bubblewrap (Linux) | codex | reviewer | yes | yes | CI | none | none |
+| bubblewrap (Linux) | claude | writer | yes | yes | CI | none | none |
+| bubblewrap (Linux) | claude | reviewer | yes | yes | CI | none | none |
+| bubblewrap (Linux) | agy | writer | yes | yes | CI | none | none |
+| bubblewrap (Linux) | agy | reviewer | yes | yes | CI | none | none |
+
+Read the "Real backend" column as one fact per OS, not per vendor: the kernel tests run commands through the sandbox and never start a vendor CLI. What they cover:
+
+| Job | Runs | Does not run |
 |---|---|---|
-| macOS Seatbelt | Host kernel tests (run locally; CI is Ubuntu only), a confined demo floor, and the executor trampoline under real `sandbox-exec` (`TestHostRun_KernelSandbox`) | Full live cross-vendor repair cycle |
-| Linux bubblewrap | Argument construction tests; kernel tests under real `bwrap` on the Ubuntu runner, including the executor trampoline | A CI lane that fails when those tests skip, and a live run |
-| Failure attribution | Executor, verify and engine tests: a wrapper exiting before the trampoline reports halts as infra, the same exit code from a check that ran is repaired. The CLI test covers a missing executable, not a failing wrapper | Live evidence on Linux |
-| Codex writer on macOS | Live canary with CLI 0.178.0 | End-to-end task evidence |
-| Claude and agy writers | Adapter tests | Live turns by vendor and OS |
-| Codex, Claude and agy reviewers | Adapter wiring, scripted verdict tests | Live diff and unchanged-caller inspection by vendor and OS |
-| Scripted fake | Offline repair, citation filtering, refusal and resume | Not evidence of model quality |
+| `ci` on Ubuntu with bubblewrap installed | Policy enforcement under real `bwrap` (`TestDetect_KernelEnforcement`), the verify floor (`TestFloorRunFloor_KernelSandbox`), and the executor trampoline: the status descriptor survives `--unshare-pid`, and a command killed by a signal reports 128 plus the signal (`TestHostRun_KernelSandbox`, `TestHostRun_KernelSandboxStatusAndSignals`) | Seatbelt-only subtests: they skip on Linux, by name, and the job accepts only those skips |
+| `seatbelt` on macOS | The same tests under `sandbox-exec`, with no skip accepted | The live canary: it needs a vendor login and the `integration` tag, so it stays local-only |
 
-Report backend-required CI separately from default offline tests. Record actual OS, backend, role, CLI and pinned model for live runs. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag.
+CI runs on a hosted runner that is not the author's machine, so a pass there shows the backend works on that image and nothing more. The Ubuntu job installs `bwrap` itself and lifts the AppArmor limit on unprivileged user namespaces to do it.
+
+What is not covered by anything above:
+
+- **Failure attribution.** Executor, verify and engine tests show that a wrapper exiting before the trampoline halts as infrastructure while the same exit code from a check that ran is repaired. The CLI test covers a missing executable, not a failing wrapper. No live evidence on Linux.
+- **Cross-vendor.** Nobody has run a writer from one vendor and a reviewer from another. The only live run is codex reviewing codex.
+- **Linux, live.** No vendor turn has run under `bwrap`.
+
+The fake agent exercises offline repair, citation filtering, refusal and resume. It says nothing about model quality.
+
+Record the OS, backend, role, CLI version and pinned model for every live run. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag.
 
 ## Measuring review quality (C2)
 

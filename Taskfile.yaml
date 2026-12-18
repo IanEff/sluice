@@ -73,6 +73,27 @@ tasks:
     cmds:
       - go test -race ./...
 
+  test-sandbox:
+    desc: Kernel-sandbox tests; a missing sandbox fails, and any skip fails except Seatbelt-only subtests on Linux
+    env:
+      SLUICE_REQUIRE_SANDBOX: "1"
+    cmds:
+      - |
+        log=$(mktemp)
+        go test -count=1 -v -run 'KernelSandbox|KernelEnforcement' ./internal/... >"$log" 2>&1
+        rc=$?
+        cat "$log"
+        [ "$rc" -eq 0 ] || exit "$rc"
+        skips=$(grep -- '--- SKIP' "$log" || true)
+        if [ "$(uname -s)" = Linux ]; then
+          skips=$(echo "$skips" | grep -v -- 'on_Seatbelt' || true)
+        fi
+        if [ -n "$skips" ]; then
+          echo "unexpected skipped kernel-sandbox tests:"
+          echo "$skips"
+          exit 1
+        fi
+
   build:
     desc: Build bin/sluice
     cmds:

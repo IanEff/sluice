@@ -21,6 +21,22 @@ import (
 
 var _ orchestrator.Verifier = (*verify.Floor)(nil)
 
+// requireSandbox returns the host's kernel sandbox, skipping the test when
+// none can start. With SLUICE_REQUIRE_SANDBOX=1, as the CI lanes set it, a
+// missing sandbox fails the test instead, so a lane cannot go green on skips.
+func requireSandbox(t *testing.T) *sandbox.Sandbox {
+	t.Helper()
+	sb := sandbox.Detect()
+	if sb.Available() {
+		return sb
+	}
+	if os.Getenv("SLUICE_REQUIRE_SANDBOX") == "1" {
+		t.Fatal("SLUICE_REQUIRE_SANDBOX=1 but no kernel sandbox can start on this host")
+	}
+	t.Skip("host kernel sandbox unavailable in this process")
+	return nil
+}
+
 func TestFloorRunFloor_Success(t *testing.T) {
 	t.Parallel()
 
@@ -289,10 +305,7 @@ func TestFloorRunFloor_Confinement(t *testing.T) {
 // TestFloorRunFloor_KernelSandbox runs verify commands under the real host
 // sandbox and skips when none can start in this process.
 func TestFloorRunFloor_KernelSandbox(t *testing.T) {
-	sb := sandbox.Detect()
-	if !sb.Available() {
-		t.Skip("host kernel sandbox unavailable in this process")
-	}
+	sb := requireSandbox(t)
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)

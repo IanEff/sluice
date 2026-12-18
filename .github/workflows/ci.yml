@@ -27,6 +27,15 @@ jobs:
         with:
           version: 3.x
 
+      # Hosted Ubuntu 24.04 blocks unprivileged user namespaces through
+      # AppArmor, which bwrap needs.
+      - name: install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+
       - name: fmt-check
         run: task fmt-check
 
@@ -50,9 +59,29 @@ jobs:
       - name: test
         run: task test
 
-      # -v so the log shows which kernel-sandbox tests ran and which skipped.
-      - name: sandbox tests
-        run: go test -count=1 -v -run 'KernelSandbox|KernelEnforcement' ./internal/...
+      # task test-sandbox sets SLUICE_REQUIRE_SANDBOX=1, so a missing sandbox
+      # fails instead of skipping. The only skips it tolerates are the
+      # Seatbelt-only subtests, and only on Linux.
+      - name: bwrap kernel tests
+        run: task test-sandbox
 
       - name: build
         run: task build
+
+  macos:
+    name: seatbelt
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+
+      # Same task as Linux; on macOS it tolerates no skips at all.
+      - name: seatbelt kernel tests
+        run: task test-sandbox

@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +29,22 @@ func TestMain(m *testing.M) {
 }
 
 const hostPath = "PATH=/usr/bin:/bin"
+
+// requireSandbox returns the host's kernel sandbox, skipping the test when
+// none can start. With SLUICE_REQUIRE_SANDBOX=1, as the CI lanes set it, a
+// missing sandbox fails the test instead, so a lane cannot go green on skips.
+func requireSandbox(t *testing.T) *sandbox.Sandbox {
+	t.Helper()
+	sb := sandbox.Detect()
+	if sb.Available() {
+		return sb
+	}
+	if os.Getenv("SLUICE_REQUIRE_SANDBOX") == "1" {
+		t.Fatal("SLUICE_REQUIRE_SANDBOX=1 but no kernel sandbox can start on this host")
+	}
+	t.Skip("host kernel sandbox unavailable in this process")
+	return nil
+}
 
 var ignoreTiming = cmpopts.IgnoreFields(executor.Outcome{}, "Duration", "Reason")
 
@@ -406,10 +421,7 @@ func TestHostRun_RemovesProfile(t *testing.T) {
 func TestHostRun_KernelSandbox(t *testing.T) {
 	t.Parallel()
 
-	sb := sandbox.Detect()
-	if !sb.Available() {
-		t.Skipf("no kernel sandbox on this %s host", runtime.GOOS)
-	}
+	sb := requireSandbox(t)
 	dir := t.TempDir()
 	outside := t.TempDir()
 
@@ -441,6 +453,49 @@ func TestHostRun_KernelSandbox(t *testing.T) {
 			t.Parallel()
 			got := newHost(t, sb).Run(t.Context(), executor.Request{
 				Mode: executor.Confined, Argv: tc.argv, Dir: dir, Env: []string{hostPath},
+				Policy: sandbox.Policy{WritablePaths: []string{dir}},
+			})
+			tc.want.Backend = sb.Backend()
+			if diff := cmp.Diff(tc.want, got, ignoreTiming); diff != "" {
+				t.Errorf("Run() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestHostRun_KernelSandboxStatusAndSignals pins two things about the real
+// wrapper. The trampoline's status descriptor must reach the host through
+// bubblewrap's --unshare-pid, or Started is lost and every command reads as a
+// setup failure. And a command killed by a signal must come back as exit
+// 128 plus the signal number, the status bwrap itself reports for it.
+func TestHostRun_KernelSandboxStatusAndSignals(t *testing.T) {
+	t.Parallel()
+
+	sb := requireSandbox(t)
+	dir := t.TempDir()
+
+	tests := map[string]struct {
+		script string
+		want   executor.Outcome
+	}{
+		"Run confined with a nonzero exit carries Started and the code through the status descriptor": {
+			script: "exit 7",
+			want:   executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 7},
+		},
+		"Run confined with a command killed by SEGV reports 128 plus the signal": {
+			script: "kill -SEGV $$",
+			want:   executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 139},
+		},
+		"Run confined with a command killed by TERM reports 128 plus the signal": {
+			script: "kill -TERM $$",
+			want:   executor.Outcome{Mode: executor.Confined, Phase: executor.Exited, Started: true, ExitCode: 143},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := newHost(t, sb).Run(t.Context(), executor.Request{
+				Mode: executor.Confined, Argv: []string{"sh", "-c", tc.script}, Dir: dir, Env: []string{hostPath},
 				Policy: sandbox.Policy{WritablePaths: []string{dir}},
 			})
 			tc.want.Backend = sb.Backend()
