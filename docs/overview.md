@@ -10,6 +10,6 @@ The execution boundary and citation checks serve different purposes. The former 
 
 ## Before parallel work
 
-Establish a green base before spending writer tokens, and reconcile interrupted work before repeating it. Measure reviewer performance against known defects and clean controls. Reserve human review capacity before dispatching parallel workers.
+Reconcile interrupted work before repeating it. Measure reviewer performance against known defects and clean controls. Reserve human review capacity before dispatching parallel workers.
 
 See the [current design and roadmap](design.md), [evaluation and recovery contract](evaluation.md), and [lessons from other harnesses](prior-art.md).

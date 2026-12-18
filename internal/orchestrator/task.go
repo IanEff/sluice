@@ -121,6 +121,11 @@ type Task struct {
 	ID           string   `toml:"id"            json:"id"`
 	Goal         string   `toml:"goal"          json:"goal"`
 	AllowedPaths []string `toml:"allowed_paths" json:"allowed_paths"`
+	// AllowRedBase lets the run start although the checks already fail on the
+	// unmodified base, as when the task is to fix a failing test. The base's
+	// failures are recorded in [Run.Baseline]; without this flag a red base
+	// stops the run before any writer turn.
+	AllowRedBase bool `toml:"allow_red_base" json:"allow_red_base,omitempty"`
 }
 
 // WithDefaults returns a copy of t with omitted optional fields filled in.

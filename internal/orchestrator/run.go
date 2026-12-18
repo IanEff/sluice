@@ -7,6 +7,7 @@ type RunStatus string
 
 const (
 	StatusQueued     RunStatus = "queued"
+	StatusBaselining RunStatus = "baselining"
 	StatusWriting    RunStatus = "writing"
 	StatusVerifying  RunStatus = "verifying"
 	StatusReviewing  RunStatus = "reviewing"
@@ -43,6 +44,8 @@ const (
 	HaltBadVerdict   HaltCategory = "invalid_verdict" // the reviewer's output was not a usable verdict
 	HaltScope        HaltCategory = "scope"           // a turn changed paths outside its FileMask
 	HaltNoChange     HaltCategory = "no_change"       // a writer turn left the checkpoint unchanged
+	HaltBaselineRed  HaltCategory = "baseline_red"    // the checks already fail on the unmodified base and the task did not allow that
+	HaltBaselineNone HaltCategory = "baseline_none"   // the checks could not run on the unmodified base, so nothing was learned
 	HaltBudget       HaltCategory = "budget"          // [Config.MaxAttempts] was used up
 	HaltCanceled     HaltCategory = "canceled"        // the operator interrupted sluice (Ctrl-C, SIGTERM, SIGHUP) while the stage ran
 	HaltInterrupted  HaltCategory = "interrupted"     // sluice died mid-stage (killed or crashed) and nothing recorded how far it got; set on resume
@@ -169,6 +172,24 @@ type PriorHalt struct {
 	Attempt *AttemptRecord `json:"attempt,omitempty"`
 }
 
+// PreflightRecord records what the pre-run check found for one role.
+type PreflightRecord struct {
+	Role    TurnRole `json:"role"`
+	Vendor  string   `json:"vendor"`
+	Model   string   `json:"model"`
+	Binary  string   `json:"binary,omitempty"`
+	Version string   `json:"version,omitempty"`
+}
+
+// BaselineRecord is the verify floor run on the unmodified base, kept apart
+// from every attempt. A green or allowed-red baseline is a comparison point
+// for later failures, not proof that the writer caused them.
+type BaselineRecord struct {
+	// SHA is the commit the floor ran on.
+	SHA    string       `json:"sha"`
+	Verify VerifyResult `json:"verify"`
+}
+
 // CurrentSchemaVersion is the [Run.SchemaVersion] every newly written run.json
 // carries. Readers dispatch on it, so a change to the persisted shape that an
 // older reader would misread or reject must raise it.
@@ -199,4 +220,10 @@ type Run struct {
 	NotChecked    []string        `json:"not_checked"` // initialized to []string{} so JSON encodes [] rather than null
 	// PriorHalts holds one entry per resume, oldest first.
 	PriorHalts []PriorHalt `json:"prior_halts,omitempty"`
+	// Preflight holds what the pre-run check found for the writer and the
+	// reviewer. Empty for runs begun before the check existed.
+	Preflight []PreflightRecord `json:"preflight,omitempty"`
+	// Baseline is the floor on the unmodified base; nil until the run has
+	// been through [StatusBaselining] and for older runs.
+	Baseline *BaselineRecord `json:"baseline,omitempty"`
 }

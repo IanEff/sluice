@@ -42,14 +42,17 @@ These are design requirements, numbered so a review can cite them. §§3–7 des
 
 # Part I: Version one (`v0.1`), one hardened worker cell
 
-One hand-written `task.toml` drives one foreground `sluice run` against one worktree. The following lifecycle is current: it does not yet run a baseline or reserve capacity.
+One hand-written `task.toml` drives one foreground `sluice run` against one worktree. The following lifecycle is current: it does not yet reserve capacity.
 
 ## 3. Run lifecycle
 
 ```mermaid
 stateDiagram-v2
     [*] --> queued
-    queued --> writing : provision worktree + backpressure OK
+    queued --> baselining : both agents' prerequisites OK, provision worktree
+    queued --> halted : a prerequisite is missing
+    baselining --> writing : floor green on the base, or red and the task sets allow_red_base
+    baselining --> halted : base red (baseline_red) or checks could not run (baseline_none); no attempt spent
     writing --> verifying : FileMask OK + checkpoint commit
     writing --> writing : writer timed out (attempt < max_attempts)
     writing --> halted : FileMask violation, no change, timeout at cap, or CLI error
@@ -67,7 +70,8 @@ stateDiagram-v2
 
 | State | Meaning | Ends `sluice run`? |
 |---|---|---|
-| `queued` | Validated and saved; worktree not yet provisioned | No |
+| `queued` | Validated and saved; both roles' prerequisites are checked, then the worktree is provisioned | No |
+| `baselining` | The verify commands run on the unmodified base; the result is the run's baseline | No |
 | `writing` | Writer CLI runs under `WriterMask`, then mask check and checkpoint commit | No |
 | `verifying` | `Config.Verify` commands run in order, no shell, each in its own process group | No |
 | `reviewing` | Second vendor's CLI runs in a fresh context under `ReviewerMask` (read-only) | No |
@@ -228,7 +232,7 @@ Version one was built pure core first, fakes before live vendors: domain types a
 The [evaluation contract](evaluation.md) is the acceptance plan. These changes are **not wired yet**:
 
 1. **Finish transcripts.** Each turn's prompt, stdout and stderr and each check's whole output are kept under the run's `transcripts/` directory, credentials blanked, 64 MiB per stream, never deleted by `drop`. Still open: output of a turn canceled mid-run, a pruning command, and fixtures for the redaction rules.
-2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
+2. **Finish the baseline.** Both roles' prerequisites and the floor on `BaseSHA` are checked before any writer turn, and the baseline is kept apart from the attempts (README, "Before the writer runs"). Still open: invalidating a stored baseline when its inputs change (nothing can change them in `v0.1`), checking the pinned model without a paid turn, and a minimum CLI version.
 3. **Recover deliberately.** Cancellation and process death are recoverable (§3). Still to do: reconcile a checkpoint committed before its save, a half-provisioned worktree, and a writer left running by a killed sluice; and record an operator's authorization to spend more (today `resume` refuses those halts outright). A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
 5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Transcripts are kept separately from the record (item 1); `status` lists the files but does not yet show the baseline or mark stale evidence.

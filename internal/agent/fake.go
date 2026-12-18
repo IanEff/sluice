@@ -27,6 +27,7 @@ type Executor interface {
 // Router dispatches agent turns to the adapter registered for [orchestrator.TurnSpec.Pin.Vendor].
 type Router struct {
 	adapters map[string]orchestrator.VendorCLI
+	exec     Executor
 }
 
 // NewRouter returns a [Router] with "fake", "claude", "codex", and "agy"
@@ -35,6 +36,7 @@ type Router struct {
 func NewRouter(x Executor) *Router {
 	live := &LiveCLI{Exec: x}
 	return &Router{
+		exec: x,
 		adapters: map[string]orchestrator.VendorCLI{
 			"fake":   &FakeCLI{Exec: x},
 			"claude": live,

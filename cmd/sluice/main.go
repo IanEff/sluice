@@ -359,12 +359,14 @@ func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) (*orchestra
 	if err != nil {
 		return nil, err
 	}
+	router := agent.NewRouter(x)
 	return &orchestrator.Engine{
-		Store:       st,
-		Workspace:   ws,
-		Verifier:    verify.New(x),
-		Agents:      agent.NewRouter(x),
-		Transcripts: st,
+		Store:         st,
+		Workspace:     ws,
+		Verifier:      verify.New(x),
+		Agents:        router,
+		Transcripts:   st,
+		Prerequisites: router,
 		OnStep: func(r orchestrator.Run) {
 			printStep(stdout, r)
 		},
@@ -567,6 +569,8 @@ func printStep(w io.Writer, r orchestrator.Run) {
 	switch r.Status {
 	case orchestrator.StatusQueued:
 		fmt.Fprintf(w, "[%s] queued\n", r.ID)
+	case orchestrator.StatusBaselining:
+		fmt.Fprintf(w, "[%s] baselining   checks on the unmodified base %s (branch %s)\n", r.ID, shortSHA(r.BaseSHA), r.Branch)
 	case orchestrator.StatusWriting:
 		detail := fmt.Sprintf("branch %s", r.Branch)
 		// The reason belongs to the attempt just before this one; on a resume the
@@ -627,6 +631,21 @@ func printRunDetail(w io.Writer, r orchestrator.Run) {
 		fmt.Fprintf(w, "Halted:   %s at %s — %s\n", r.HaltKind, r.LastStage, r.HaltReason)
 		if cause, ok := haltCauses[r.HaltCategory]; ok {
 			fmt.Fprintf(w, "Cause:    %s (%s)\n", cause, r.HaltCategory)
+		}
+	}
+	for _, p := range r.Preflight {
+		fmt.Fprintf(w, "Checked:   %s %s/%s — %s %s\n", p.Role, p.Vendor, p.Model, p.Binary, p.Version)
+	}
+	if b := r.Baseline; b != nil {
+		fmt.Fprintf(w, "\nBaseline on the unmodified base (%s): green=%t (%d command(s))\n", shortSHA(b.SHA), b.Verify.Green, len(b.Verify.Commands))
+		for _, c := range b.Verify.Commands {
+			fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
+			if c.Transcript != "" {
+				printFiles(w, []string{c.Transcript})
+			}
+		}
+		if !b.Verify.Green {
+			fmt.Fprintln(w, "  (the task allows a failing base; failures above existed before the writer started)")
 		}
 	}
 	for _, halted := range r.PriorHalts {
@@ -691,6 +710,8 @@ func printFiles(w io.Writer, names []string) {
 // code, the environment, or a decision about more attempts needs attention.
 var haltCauses = map[orchestrator.HaltCategory]string{
 	orchestrator.HaltWorkspace:    "a git or worktree operation failed; check the repository",
+	orchestrator.HaltBaselineRed:  "the checks fail on the unmodified base; fix the base (or set allow_red_base in the task), then resume to rerun the baseline",
+	orchestrator.HaltBaselineNone: "the checks could not run on the unmodified base; fix the environment, then resume to rerun the baseline",
 	orchestrator.HaltCanceled:     "you interrupted sluice; `sluice resume` repeats the stage that was running",
 	orchestrator.HaltInterrupted:  "sluice died mid-stage; `sluice resume` repeats it",
 	orchestrator.HaltPrerequisite: "refused before anything started; fix the login, sandbox, or config",

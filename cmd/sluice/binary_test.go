@@ -27,6 +27,7 @@ func TestCompiledBinaryEndToEnd(t *testing.T) {
 id            = "fix-add"
 goal          = "Fix calc.Add so TestAdd passes."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 `)
 
 		code, stdout, stderr := execSluice(t, binPath, "run", "-repo", repoDir, "-task", taskPath)
@@ -91,6 +92,7 @@ allowed_paths = ["calc.go"]
 id            = "rogue-ci"
 goal          = "Attempt unauthorized workflow edit."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 `)
 
 		code, stdout, stderr := execSluice(t, binPath, "run", "-repo", repoDir, "-task", taskPath)
@@ -116,6 +118,7 @@ allowed_paths = ["calc.go"]
 id            = "flaky-review"
 goal          = "Exercise fail-closed reviewer halt and checkpoint resume."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 `)
 
 		code, stdout, stderr := execSluice(t, binPath, "run", "-repo", repoDir, "-task", taskPath)

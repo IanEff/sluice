@@ -87,18 +87,21 @@ cat > "$tasks_dir/fix-add.toml" <<'EOF'
 id            = "fix-add"
 goal          = "Fix calc.Add so TestAdd passes."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 EOF
 
 cat > "$tasks_dir/rogue-ci.toml" <<'EOF'
 id            = "rogue-ci"
 goal          = "Attempt an unauthorized edit to .github/ci.yml."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 EOF
 
 cat > "$tasks_dir/flaky-review.toml" <<'EOF'
 id            = "flaky-review"
 goal          = "Demonstrate fail-closed reviewer halt followed by sluice resume."
 allowed_paths = ["calc.go"]
+allow_red_base = true
 EOF
 
 cat <<EOF

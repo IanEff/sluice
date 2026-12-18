@@ -70,6 +70,9 @@ type VerifySpec struct {
 	// the host has no OS kernel sandbox. The floor executes code the writer
 	// produced, so it is confined like an agent turn.
 	RequireKernelSandbox bool
+	// Baseline marks a run of the floor on the unmodified base, before any
+	// writer turn. It changes nothing about how the commands run.
+	Baseline bool
 }
 
 // Verifier runs the deterministic verify floor over a worktree. When RunFloor
@@ -89,4 +92,24 @@ type TranscriptStore interface {
 	// SaveTranscript stores data under name for run runID, replacing any file
 	// of that name. Names are plain file names without separators.
 	SaveTranscript(ctx context.Context, runID, name string, data []byte) error
+}
+
+// PrerequisiteReport is what [PrerequisiteChecker.CheckPrerequisites] learned
+// about one role's pinned agent without starting a paid turn.
+type PrerequisiteReport struct {
+	// Binary is the executable the role would run, as resolved on the host.
+	Binary string
+	// Version is the first line the executable printed for --version; empty
+	// when it printed none.
+	Version string
+}
+
+// PrerequisiteChecker verifies, before any paid turn, that a role's pinned
+// agent could start: its executable exists and runs, its login is usable
+// under the sandbox, and a required sandbox is available. It never sends the
+// model a prompt, so it cannot tell whether the pinned model name is valid.
+type PrerequisiteChecker interface {
+	// CheckPrerequisites returns a non-nil error describing what is missing
+	// in words an operator can act on.
+	CheckPrerequisites(ctx context.Context, role TurnRole, pin AgentPin, requireSandbox bool) (PrerequisiteReport, error)
 }
