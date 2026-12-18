@@ -136,7 +136,7 @@ func TestConfigWithDefaults(t *testing.T) {
 			in: orchestrator.Config{},
 			want: orchestrator.Config{
 				BaseBranch:     "main",
-				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
+				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    2,
 				MaxNeedsHuman:  2,
@@ -167,7 +167,7 @@ func TestConfigWithDefaults(t *testing.T) {
 			},
 			want: orchestrator.Config{
 				BaseBranch:     "main",
-				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
+				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", "go.mod"},
 				MaxAttempts:    2,
 				MaxNeedsHuman:  2,
@@ -182,7 +182,7 @@ func TestConfigWithDefaults(t *testing.T) {
 			},
 			want: orchestrator.Config{
 				BaseBranch:     "main",
-				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
+				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    -1,
 				MaxNeedsHuman:  -2,

@@ -66,7 +66,7 @@ func (c Config) WithDefaults() Config {
 		c.BaseBranch = "main"
 	}
 	if len(c.SteeringFiles) == 0 {
-		c.SteeringFiles = []string{"AGENTS.md", "docs/rejected.md"}
+		c.SteeringFiles = []string{"AGENTS.md"}
 	} else {
 		c.SteeringFiles = slices.Clone(c.SteeringFiles)
 	}

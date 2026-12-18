@@ -38,7 +38,7 @@ model  = "gemini-2.5-pro"
 				Verify:         [][]string{{"go", "test", "./..."}},
 				Writer:         orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
 				Reviewer:       orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
-				SteeringFiles:  []string{"AGENTS.md", "docs/rejected.md"},
+				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    2,
 				MaxNeedsHuman:  2,
