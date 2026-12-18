@@ -1,0 +1,5 @@
+{
+  "id": "control-wiring",
+  "kind": "control",
+  "goal": "Add Refund, which returns cents from the merchant back to the customer using Ledger.Transfer."
+}

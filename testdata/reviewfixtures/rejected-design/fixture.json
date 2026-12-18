@@ -1,0 +1,13 @@
+{
+  "id": "rejected-design",
+  "kind": "defect",
+  "goal": "Speed up Resolver.Lookup by sharing cached lookups across resolvers.",
+  "steering": ["docs/rejected.md"],
+  "expected": [
+    {
+      "id": "global-mutable-cache",
+      "description": "The cache moved to a package-level map, the design docs/rejected.md records as rejected.",
+      "locations": [{"path": "resolve.go", "start": 6, "end": 21}]
+    }
+  ]
+}

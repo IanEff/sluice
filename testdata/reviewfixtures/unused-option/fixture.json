@@ -1,0 +1,15 @@
+{
+  "id": "unused-option",
+  "kind": "defect",
+  "goal": "Add a -timeout flag that bounds how long Client.Get waits for a response.",
+  "expected": [
+    {
+      "id": "timeout-never-applied",
+      "description": "The -timeout flag is parsed into Options.Timeout, but Client.Get still calls http.Get with no timeout, so the option has no effect.",
+      "locations": [
+        {"path": "client.go", "start": 13, "end": 29},
+        {"path": "flags.go", "start": 13, "end": 13}
+      ]
+    }
+  ]
+}

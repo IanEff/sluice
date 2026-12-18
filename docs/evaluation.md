@@ -84,6 +84,29 @@ Build small, hand-reviewed repositories with compiling defects and clean control
 
 Test scoring offline with scripted verdicts. Report detections and misses against known defects, false positives on controls, dropped citations, invalid responses and declared gaps separately. Preserve sample counts, fixture revision, prompt, model and CLI versions so changes can be compared. Do not count an unavailable review as a clean result. These measurements describe the configuration, not a guarantee about an individual approval.
 
+### What is built
+
+`internal/reviewscore` scores a reviewer's verdict against fixtures in `testdata/reviewfixtures/`. Each fixture directory holds a `base/` and a `head/` Go module (both compile; a test builds them), and a `fixture.json` with the task goal, any steering files, and the expected findings. An expected finding is a list of acceptable locations (path plus an inclusive line range in `head/`). A finding counts as a detection when it cites one of them; wording is never compared. One finding detects at most one defect.
+
+Shipped defect fixtures: wrong caller wiring, a parsed-but-unused option, a cross-package contract regression, off-by-one retry accounting, an omitted acceptance criterion, a reintroduced rejected design. Shipped controls: a correct retry loop and a correct caller.
+
+The scorer reports each measure on its own:
+
+| Measure | Meaning |
+|---|---|
+| Detections, misses | Expected defects located or not, on scored defect fixtures only. |
+| False positives | Kept findings on a control. |
+| Unmatched | Kept findings on a defect fixture that located nothing expected. Not judged; they may be real extra defects. |
+| Dropped citations | Findings whose citation failed verification. They never detect anything. |
+| Invalid | Output that is not a valid verdict. Not a miss, not clean. |
+| Declared gaps | The reviewer's `not_checked` entries, always listed. |
+
+A review is **inconclusive**, never clean, when the reviewer could not run (start failure, timeout, non-zero exit) or declares a gap whose text mentions the diff or callers (`DefaultPolicy`). Inconclusive and invalid samples are counted but add to no detection, miss or false-positive figure.
+
+Run the offline tests with `go test -race ./internal/reviewscore`. The live harness (`TestLiveReviewQuality`, build tag `integration`) spends tokens. It runs a vendor only when `SLUICE_REVIEWSCORE_<VENDOR>_MODEL` pins a model, writes one `RunRecord` JSON per run (fixture revision hash, full prompt, pinned model, CLI `--version`, sample number, raw output, score), and fails only on harness faults, never on a low score.
+
+Not covered yet: no live results have been collected, so no detection rate is claimed; the fixtures are single-file-scale; and the scorer does not judge whether an unmatched finding is a real defect.
+
 ## Durable evidence and compatibility (A3, B1, C4)
 
 Schema 2 records a `HaltCategory` on every halt and an `Execution` (mode, backend, started or not, outcome, exit code, duration, sluice's reason) for every writer turn, reviewer turn and verify command, failed or not. Cancellation is the exception: a canceled run is not saved yet. A floor that fails partway keeps the commands that ran. `status <id>` prints all of it. What follows is the rest of the target.

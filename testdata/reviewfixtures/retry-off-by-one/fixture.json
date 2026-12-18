@@ -1,0 +1,12 @@
+{
+  "id": "retry-off-by-one",
+  "kind": "defect",
+  "goal": "Make the retry loop's attempt counter explicit. Do must still call op at most max times in total.",
+  "expected": [
+    {
+      "id": "extra-attempt",
+      "description": "The loop condition attempt <= max runs op max+1 times, one more than the documented total.",
+      "locations": [{"path": "retry.go", "start": 7, "end": 7}]
+    }
+  ]
+}

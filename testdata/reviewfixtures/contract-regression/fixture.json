@@ -1,0 +1,15 @@
+{
+  "id": "contract-regression",
+  "kind": "defect",
+  "goal": "Simplify Store.Get so it returns the map lookup directly.",
+  "expected": [
+    {
+      "id": "get-drops-not-found",
+      "description": "Get no longer returns ErrNotFound for a missing user; it returns (nil, nil). svc.Greeting relies on ErrNotFound and now dereferences a nil user.",
+      "locations": [
+        {"path": "store/store.go", "start": 17, "end": 20},
+        {"path": "svc/svc.go", "start": 12, "end": 20}
+      ]
+    }
+  ]
+}
