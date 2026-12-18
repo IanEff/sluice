@@ -154,6 +154,9 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			return 2
 		}
 		printRunDetail(stdout, r)
+		if _, err := os.Stat(st.TranscriptDir(id)); err == nil {
+			fmt.Fprintf(stdout, "\nTranscripts: %s\n", st.TranscriptDir(id))
+		}
 		return 0
 	}
 
@@ -290,10 +293,11 @@ func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) (*orchestra
 		return nil, err
 	}
 	return &orchestrator.Engine{
-		Store:     st,
-		Workspace: ws,
-		Verifier:  verify.New(x),
-		Agents:    agent.NewRouter(x),
+		Store:       st,
+		Workspace:   ws,
+		Verifier:    verify.New(x),
+		Agents:      agent.NewRouter(x),
+		Transcripts: st,
 		OnStep: func(r orchestrator.Run) {
 			printStep(stdout, r)
 		},
@@ -568,6 +572,7 @@ func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
 	fmt.Fprintf(w, "\nAttempt %d (commit %s):\n", att.Number, shortSHA(att.CommitSHA))
 	if att.Writer != nil {
 		fmt.Fprintf(w, "  writer:     %s/%s — %s\n", att.Writer.Vendor, att.Writer.Model, describeExecution(att.Writer.Execution))
+		printFiles(w, att.Writer.Transcript)
 	}
 	if att.WriterTimedOut {
 		fmt.Fprintln(w, "  timed out:  edits discarded, no checkpoint")
@@ -582,10 +587,14 @@ func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
 		fmt.Fprintf(w, "  verify:     green=%t (%d command(s))\n", att.Verify.Green, len(att.Verify.Commands))
 		for _, c := range att.Verify.Commands {
 			fmt.Fprintf(w, "    - %s: %s\n", strings.Join(c.Argv, " "), describeCommand(c))
+			if c.Transcript != "" {
+				printFiles(w, []string{c.Transcript})
+			}
 		}
 	}
 	if att.Reviewer != nil {
 		fmt.Fprintf(w, "  reviewer:   %s/%s — %s\n", att.Reviewer.Vendor, att.Reviewer.Model, describeExecution(att.Reviewer.Execution))
+		printFiles(w, att.Reviewer.Transcript)
 	}
 	if att.Review != nil {
 		fmt.Fprintf(w, "  review:     %s by %s/%s (%d kept, %d dropped)\n",
@@ -593,6 +602,13 @@ func printAttempt(w io.Writer, att orchestrator.AttemptRecord) {
 		for _, f := range att.Review.Kept {
 			fmt.Fprintf(w, "    - %s:%d %s\n", f.Path, f.Line, f.Claim)
 		}
+	}
+}
+
+// printFiles lists the transcript files kept for a turn or check.
+func printFiles(w io.Writer, names []string) {
+	if len(names) > 0 {
+		fmt.Fprintf(w, "              files: %s\n", strings.Join(names, ", "))
 	}
 }
 

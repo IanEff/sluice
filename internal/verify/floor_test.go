@@ -24,7 +24,7 @@ var _ orchestrator.Verifier = (*verify.Floor)(nil)
 func TestFloorRunFloor_Success(t *testing.T) {
 	t.Parallel()
 
-	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS", "Execution")
+	ignoreDuration := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS", "Execution", "Output")
 
 	t.Run("RunFloor when all commands exit zero runs in worktreeDir and captures stdout and stderr", func(t *testing.T) {
 		t.Parallel()
@@ -390,7 +390,7 @@ func TestFloorRunFloor_Evidence(t *testing.T) {
 				Mode: "unconfined", Started: false, Outcome: orchestrator.ExecStartFailed,
 			}},
 		}
-		ignore := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS")
+		ignore := cmpopts.IgnoreFields(orchestrator.CommandResult{}, "DurationMS", "Output")
 		ignoreExec := cmpopts.IgnoreFields(orchestrator.Execution{}, "DurationMS", "Reason")
 		if diff := cmp.Diff(want, got.Commands, ignore, ignoreExec); diff != "" {
 			t.Errorf("RunFloor() commands mismatch (-want +got):\n%s", diff)
@@ -434,4 +434,25 @@ func TestFloorRunFloor_SharedDeadline(t *testing.T) {
 			t.Errorf("RunFloor() = %+v, want a red floor whose second command timed out", got)
 		}
 	})
+}
+
+func TestFloorRunFloor_KeepsWholeOutput(t *testing.T) {
+	t.Parallel()
+
+	f := verify.New(newHost(t, nil))
+	f.TailBytes = 16
+	got, err := f.RunFloor(t.Context(), orchestrator.VerifySpec{
+		WorktreeDir: t.TempDir(), Timeout: 30 * time.Second,
+		Commands: [][]string{{"sh", "-c", "seq 1 200; echo done >&2"}},
+	})
+	if err != nil {
+		t.Fatalf("RunFloor() unexpected err: %v", err)
+	}
+	out := got.Commands[0].Output
+	if !strings.HasPrefix(out, "1\n2\n3\n") || !strings.Contains(out, "\n200\n") || !strings.Contains(out, "done") {
+		t.Errorf("Output = %q..., want the whole run although the prompt tail is 16 bytes", out[:min(len(out), 20)])
+	}
+	if len(got.OutputTail) > 16 {
+		t.Errorf("OutputTail = %d bytes, want it still bounded at 16", len(got.OutputTail))
+	}
 }

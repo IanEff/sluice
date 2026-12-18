@@ -227,11 +227,11 @@ Version one was built pure core first, fakes before live vendors: domain types a
 
 The [evaluation contract](evaluation.md) is the acceptance plan. These changes are **not wired yet**:
 
-1. **Keep transcripts.** Failure causes and execution facts are in the run record (§6). Agent stdout and stderr are still buffered and thrown away; per-attempt transcripts need a retention and sanitization rule first.
+1. **Finish transcripts.** Each turn's prompt, stdout and stderr and each check's whole output are kept under the run's `transcripts/` directory, credentials blanked, 64 MiB per stream, never deleted by `drop`. Still open: output of a turn canceled mid-run, a pruning command, and fixtures for the redaction rules.
 2. **Establish a baseline.** Check both roles and the floor, then verify `BaseSHA` before spending writer tokens. Keep baseline results separate from candidate attempts.
 3. **Recover deliberately.** Reconcile effects with durable state and record an operator's authorization to spend more (today `resume` refuses those halts outright). A repair that changes nothing is already compared with the turn's starting checkpoint and stops.
 4. **Measure independent review.** Score known defects and clean controls. Demonstrate backend and vendor capabilities, including live canaries and a cross-vendor repair on this repository.
-5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Retain sanitized per-attempt transcripts separately; today stdout and stderr are buffered but not archived.
+5. **Show the operator the evidence.** Connect each decision to the evaluated commit in `status`. Transcripts are kept separately from the record (item 1); `status` lists the files but does not yet show the baseline or mark stale evidence.
 
 Do not start parallel workers until the single-worker decisions are explainable and recoverable.
 

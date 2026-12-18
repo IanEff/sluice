@@ -28,6 +28,10 @@ type stagedLogin struct {
 	// syncBack copies a login the CLI refreshed during the turn back to the
 	// host. It is a no-op unless a host login file was staged.
 	syncBack func() error
+	// secrets reports the login's secret values for redacting turn output,
+	// read after the turn so a refreshed token is included. Nil when the
+	// login is only environment variables, which redaction already covers.
+	secrets func() []string
 }
 
 // stageLogin prepares the pinned vendor's login inside scratch, reading only
@@ -84,6 +88,12 @@ func stageLogin(vendor string, scratch *sandbox.Scratch, environ []string, home 
 		}
 		return stagedLogin{env: loginEnv, syncBack: func() error {
 			return syncCodexLogin(staged, hostAuth, original)
+		}, secrets: func() []string {
+			refreshed, err := os.ReadFile(staged) //nolint:gosec // G304: staged is inside sluice's own scratch tree
+			if err != nil {
+				return loginSecrets(original)
+			}
+			return append(loginSecrets(original), loginSecrets(refreshed)...)
 		}}, nil
 
 	case "agy":

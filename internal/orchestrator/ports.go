@@ -82,3 +82,11 @@ type Verifier interface {
 type VendorCLI interface {
 	Invoke(ctx context.Context, spec TurnSpec) (TurnOutput, error)
 }
+
+// TranscriptStore keeps what a turn or check printed, and what a turn was
+// told, next to its run record so an operator can read it after the fact.
+type TranscriptStore interface {
+	// SaveTranscript stores data under name for run runID, replacing any file
+	// of that name. Names are plain file names without separators.
+	SaveTranscript(ctx context.Context, runID, name string, data []byte) error
+}

@@ -1,6 +1,6 @@
 # sluice
 
-Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, `agy`, or `fake`), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Per-attempt transcripts on disk and parallel waves don't exist yet.
+Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, `agy`, or `fake`), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Parallel waves don't exist yet.
 
 `sluice` owns `git`; agents edit files inside a `FileMask` and never commit, switch branches, or merge.
 
@@ -46,6 +46,10 @@ Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeed
 
 A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
 
+## What a run keeps
+
+Besides `run.json`, each run keeps a `transcripts/` directory beside it (`<git-common-dir>/sluice/runs/<id>/transcripts/`): the prompt sent to each writer and reviewer turn, the turn's stdout and stderr, and the whole output of every verify command. `sluice status <id>` names the files per turn and check. Each stream is kept whole up to 64 MiB (`executor.DefaultCaptureBytes`); past that the first 1 MiB and the newest bytes are kept with a marker for the gap. Anything that looks like the pinned vendor's credentials (API-key and token variables, the strings in a staged `auth.json`) is replaced with `[redacted]` before saving. Transcripts are never deleted, not even by `sluice drop`; remove a run's directory by hand to discard them. Output of a turn that is canceled with Ctrl-C is not saved yet.
+
 ## Live vendor runs and the sandbox
 
 Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's and `agy`'s interactive logins among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
@@ -82,7 +86,7 @@ What the sandbox does not stop:
 
 ## Staged Roadmap (not wired yet)
 
-- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; reconcile interrupted work on resume and replace the blanket refusal to resume a vetoed run with recorded authorization; score reviewers against fixture repositories with known defects; keep per-attempt writer and reviewer `stdout`/`stderr` under `<git-common-dir>/sluice/runs/<id>/`; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
+- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; reconcile interrupted work on resume and replace the blanket refusal to resume a vetoed run with recorded authorization; score reviewers against fixture repositories with known defects; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
 - **`v0.2` (deterministic wave runner & sibling rebase bus):** `plan.toml` ordered `[[waves]]` of `Task`s, pre-flight disjoint-`FileMask` validation across parallel siblings, `flock`-guarded `RunStore` admission, a `WaitGroup.Go` worker pool, inline `sluice run` task flags, and automatic sibling rebase + 0-token `verify` re-runs on `land`.
 - **`v0.3` (`sluice plan` spec & decomposer):** read-only Architect turn (`ReviewerMask()`) that inspects the repository, drafts a short spec and `plan.toml` wave manifest, and pauses at a human approval checkpoint before `v0.2` dispatches workers.
 - **Additional concurrency axes:** multi-vendor concurrent review quorums over clean checkpoint commits and `TestOnlyMask` → `ImplOnlyMask` split test/code passes.

@@ -199,7 +199,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			role:   orchestrator.RoleReviewer,
 			wantStdout: "args=-p --model claude-opus-4-6 --allowedTools Read,Glob,Grep\n" +
 				"prompt=check wiring\n" +
-				"ant=sk-ant-live oai= agy= ssh=\n",
+				"ant=[redacted] oai= agy= ssh=\n",
 		},
 		"Invoke when router dispatches codex writer passes workspace-write and isolates OpenAI key": {
 			vendor: "codex",
@@ -207,7 +207,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			role:   orchestrator.RoleWriter,
 			wantStdout: "args=exec --ephemeral --model gpt-5.4 --sandbox workspace-write -\n" +
 				"prompt=check wiring\n" +
-				"ant= oai=sk-oai-live agy= ssh=\n",
+				"ant= oai=[redacted] agy= ssh=\n",
 		},
 		"Invoke when router dispatches agy reviewer passes plan mode and isolates Google key": {
 			vendor: "agy",
@@ -215,7 +215,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			role:   orchestrator.RoleReviewer,
 			wantStdout: "args=-p --disable-slash-commands --sandbox --mode plan --model gemini-2.5-pro\n" +
 				"prompt=check wiring\n" +
-				"ant= oai= agy=AIza-agy-live ssh=\n",
+				"ant= oai= agy=[redacted] ssh=\n",
 		},
 	}
 

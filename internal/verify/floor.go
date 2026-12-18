@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -38,7 +39,9 @@ type Executor interface {
 
 // Floor runs a repository's deterministic verification commands in order
 // through an [Executor], satisfying [orchestrator.Verifier]. It owns the
-// command order, the shared deadline, and the bounded output tail; the
+// command order, the shared deadline, the bounded output tail for the next
+// writer prompt, and each command's whole output in
+// [orchestrator.CommandResult.Output]; the
 // Executor owns starting, confining, and supervising each process.
 //
 // Every command gets an environment reduced to [sandbox.BaseEnv], so no
@@ -144,9 +147,12 @@ func (f *Floor) runAll(ctx context.Context, tmpl executor.Request, cmds [][]stri
 	results := make([]orchestrator.CommandResult, 0, len(cmds))
 	for i, argv := range cmds {
 		req := tmpl
-		req.Argv, req.Stdout, req.Stderr, req.Deadline = argv, tail, tail, deadline
+		whole := executor.NewCapture(0)
+		both := io.MultiWriter(tail, whole)
+		req.Argv, req.Stdout, req.Stderr, req.Deadline = argv, both, both, deadline
 		out := f.Exec.Run(ctx, req)
 		res, err := checkResult(ctx, argv, out)
+		res.Output = whole.String()
 		// Earlier commands spent the shared deadline, so the floor itself
 		// ran out of time.
 		if i > 0 && out.Phase == executor.DeadlineExceeded && !out.Started {
