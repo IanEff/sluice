@@ -5,21 +5,28 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
 
-const repoDigestBytes = 6
+const (
+	repoDigestBytes = 6
+	// cleanupTimeout bounds undoing a failed [Git.Provision].
+	cleanupTimeout = 30 * time.Second
+)
 
 // Git manages linked git worktrees outside the repository's .git directory,
 // satisfying [orchestrator.Workspace]. Worktrees live under
@@ -78,11 +85,17 @@ func (g *Git) CommonDir() string { return g.commonDir }
 // at baseBranch's commit SHA, returning the symlink-resolved worktree path,
 // branch name, and base SHA. <repo-key> pairs the sanitized repository
 // directory name with a 6-byte SHA-256 hex digest of the canonical
-// [Git.CommonDir] so clones sharing a basename do not collide. Provision fails
+// [Git.CommonDir] and of a random ID that Provision creates once in
+// <commonDir>/sluice/repo-id. Clones and copies therefore get separate
+// directories, and so does a repository recreated at the same path, whose
+// predecessor's checkouts outlive it.
+//
+// A failed Provision removes the branch and checkout it created, and leaves
+// any that existed before the call. Provision fails
 // with [orchestrator.ErrInvalidTask] when id is empty, "." or "..", or
 // contains a path separator, and with [orchestrator.ErrInvalidConfig] when
-// baseBranch is empty or starts with "-" or when the resolved worktree path
-// is relative or contains a .git component.
+// baseBranch is empty or starts with "-", when the resolved worktree path is
+// relative or contains a .git component, or when the repo-id file is empty.
 func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir, branch, baseSHA string, err error) {
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
 		return "", "", "", fmt.Errorf("worktree id %q: %w", id, orchestrator.ErrInvalidTask)
@@ -105,8 +118,15 @@ func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir
 	if err := os.MkdirAll(filepath.Dir(worktreeDir), 0o700); err != nil {
 		return "", "", "", err
 	}
-	if _, err := runGit(ctx, g.repoRoot, "worktree", "add", "-b", branch, worktreeDir, baseSHA); err != nil {
+	_, statErr := os.Lstat(worktreeDir)
+	newDir := errors.Is(statErr, fs.ErrNotExist)
+	// Creating the branch on its own, and first, shows that it is this call's
+	// to delete if the checkout fails.
+	if _, err := runGit(ctx, g.repoRoot, "branch", branch, baseSHA); err != nil {
 		return "", "", "", err
+	}
+	if _, err := runGit(ctx, g.repoRoot, "worktree", "add", worktreeDir, branch); err != nil {
+		return "", "", "", errors.Join(err, g.unprovision(ctx, worktreeDir, newDir, branch, baseSHA))
 	}
 	return worktreeDir, branch, baseSHA, nil
 }
@@ -220,6 +240,20 @@ func (g *Git) Remove(ctx context.Context, worktreeDir string, deleteBranch bool,
 	return nil
 }
 
+// unprovision undoes a failed checkout. git can fail after the worktree is in
+// place, when a post-checkout hook exits non-zero.
+func (g *Git) unprovision(ctx context.Context, worktreeDir string, newDir bool, branch, baseSHA string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	var removeErr error
+	if _, err := os.Lstat(worktreeDir); newDir && err == nil {
+		_, removeErr = runGit(ctx, g.repoRoot, "worktree", "remove", "--force", worktreeDir)
+	}
+	_, branchErr := runGit(ctx, g.repoRoot, "update-ref", "-d", "refs/heads/"+branch, baseSHA)
+	return errors.Join(removeErr, branchErr)
+}
+
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	out, err := runGitRaw(ctx, dir, args...)
 	if err != nil {
@@ -294,8 +328,57 @@ func (g *Git) repoKey() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(canonCommon))
+	id, err := g.repoID()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(canonCommon + "\x00" + id))
 	return repoSlug(filepath.Base(canonRoot)) + "-" + hex.EncodeToString(sum[:repoDigestBytes]), nil
+}
+
+// repoID returns the random ID stored in the common directory, creating it on
+// first use. It is deleted with the repository and is not copied by git clone.
+func (g *Git) repoID() (string, error) {
+	file := filepath.Join(g.commonDir, "sluice", "repo-id")
+	id, err := readRepoID(file)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return id, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(file), "repo-id-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err := os.Remove(tmp.Name()); err != nil {
+			slog.Warn("remove temporary repo ID", "path", tmp.Name(), "err", err)
+		}
+	}()
+	_, writeErr := tmp.WriteString(rand.Text() + "\n")
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return "", err
+	}
+	// Linking fails when the file exists, so concurrent first runs all read
+	// the one complete ID that won.
+	if err := os.Link(tmp.Name(), file); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	return readRepoID(file)
+}
+
+func readRepoID(file string) (string, error) {
+	data, err := os.ReadFile(file) //nolint:gosec // G304: fixed name under the git common dir, never agent-chosen
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("repo ID file %q is empty; delete it to create a new one: %w", file, orchestrator.ErrInvalidConfig)
+	}
+	return id, nil
 }
 
 // repoSlug maps a repository directory name to an ASCII path segment with no

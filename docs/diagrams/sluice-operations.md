@@ -146,7 +146,7 @@ The backend constrains execution; the workspace decides which resulting changes 
 
 ## 4. On-Disk Repository, Common-Dir & State Layout
 
-`sluice` keeps run records inside `<git-common-dir>/sluice/runs/` and linked checkouts outside `.git` under `$XDG_STATE_HOME/sluice/worktrees/<repo>-<hash>/` (default `~/.local/state/sluice/worktrees/<repo>-<hash>/`). The operator's primary working tree and index stay untouched, and no checked-out file sits under a `.git` path component.
+`sluice` keeps run records inside `<git-common-dir>/sluice/runs/` and linked checkouts outside `.git` under `$XDG_STATE_HOME/sluice/worktrees/<repo>-<hash>/` (default `~/.local/state/sluice/worktrees/<repo>-<hash>/`). The operator's primary working tree and index stay untouched, and no checked-out file sits under a `.git` path component. `<hash>` covers the common directory path and the random ID in `<git-common-dir>/sluice/repo-id`.
 
 ```mermaid
 flowchart LR
