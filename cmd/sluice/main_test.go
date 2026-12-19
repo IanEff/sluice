@@ -33,6 +33,10 @@ func TestCLIHelp_Success(t *testing.T) {
 			args:       []string{"help", "run"},
 			wantSubstr: "-task <path>",
 		},
+		"run when help run is requested shows the hashed checkout directory": {
+			args:       []string{"help", "run"},
+			wantSubstr: "sluice/worktrees/<repo>-<hash>/<id>",
+		},
 		"run when subcommand run receives -h writes run help to stdout and exits 0": {
 			args:       []string{"run", "-h"},
 			wantSubstr: "sluice run -task <task.toml>",

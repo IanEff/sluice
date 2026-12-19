@@ -2,7 +2,6 @@ package workspace_test
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,43 +112,13 @@ func TestGitProvisionCleanup_Error(t *testing.T) {
 		}
 	})
 
-	t.Run("Provision when a post-checkout hook fails leaves no branch or checkout and can be retried", func(t *testing.T) {
-		t.Parallel()
-
-		_, ws, _ := initRepo(t)
-		probe, _, _, err := ws.Provision(t.Context(), "probe", "main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hooks := t.TempDir()
-		hook := filepath.Join(hooks, "post-checkout")
-		writeFile(t, hook, "#!/bin/sh\nexit 1\n")
-		if err := os.Chmod(hook, 0o700); err != nil { //nolint:gosec // G302: a test hook must be executable
-			t.Fatal(err)
-		}
-		gitRun(t, ws.RepoRoot(), "config", "core.hooksPath", hooks)
-
-		if _, _, _, err := ws.Provision(t.Context(), "hooked", "main"); err == nil {
-			t.Fatal("Provision() err = nil, want the hook failure")
-		}
-		assertNoBranch(t, ws.RepoRoot(), "sluice/hooked")
-		if _, err := os.Stat(filepath.Join(filepath.Dir(probe), "hooked")); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("failed checkout survived: stat err = %v", err)
-		}
-
-		if err := os.Remove(hook); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, _, err := ws.Provision(t.Context(), "hooked", "main"); err != nil {
-			t.Errorf("Provision() retry unexpected err: %v", err)
-		}
-	})
-
 	t.Run("Provision when the branch already exists leaves that branch in place", func(t *testing.T) {
 		t.Parallel()
 
 		repoDir, ws, _ := initRepo(t)
-		gitRun(t, repoDir, "branch", "sluice/mine")
+		gitRun(t, repoDir, "switch", "-q", "-c", "sluice/mine")
+		gitRun(t, repoDir, "-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "mine")
+		gitRun(t, repoDir, "switch", "-q", "main")
 
 		if _, _, _, err := ws.Provision(t.Context(), "mine", "main"); err == nil {
 			t.Fatal("Provision() err = nil, want a branch-exists error")

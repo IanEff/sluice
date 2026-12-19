@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
@@ -26,6 +27,8 @@ const (
 	repoDigestBytes = 6
 	// cleanupTimeout bounds undoing a failed [Git.Provision].
 	cleanupTimeout = 30 * time.Second
+	// lockPoll is how often a waiting [Git.Provision] retries the lock.
+	lockPoll = 20 * time.Millisecond
 )
 
 // Git manages linked git worktrees outside the repository's .git directory,
@@ -35,11 +38,11 @@ const (
 // unset or relative) — coding-agent CLIs treat .git ancestors as git internals
 // and refuse edits inside them. Git never places a worktree under a .git path
 // component and never lets changes outside a turn's [orchestrator.FileMask]
-// survive [Git.FinalizeTurn].
+// survive [Git.FinalizeTurn]. None of its git commands runs a repository hook
+// or fsmonitor command; checkout filters still run.
 type Git struct {
 	repoRoot  string // absolute top-level checkout path
 	commonDir string // absolute shared .git directory
-	stateDir  string // explicit state root override; empty consults XDG_STATE_HOME or $HOME/.local/state
 }
 
 // Open resolves dir's repository root and shared .git directory via git rev-parse.
@@ -65,15 +68,6 @@ func New(repoRoot, commonDir string) *Git {
 	return &Git{repoRoot: repoRoot, commonDir: commonDir}
 }
 
-// NewWithStateDir constructs a [Git] that provisions worktrees under
-// <stateDir>/sluice/worktrees instead of consulting XDG_STATE_HOME. An empty
-// stateDir behaves like [New]; a relative stateDir or one containing a .git
-// path component is refused by [Git.Provision] with
-// [orchestrator.ErrInvalidConfig].
-func NewWithStateDir(repoRoot, commonDir, stateDir string) *Git {
-	return &Git{repoRoot: repoRoot, commonDir: commonDir, stateDir: stateDir}
-}
-
 // RepoRoot returns the absolute top-level repository checkout path.
 func (g *Git) RepoRoot() string { return g.repoRoot }
 
@@ -90,9 +84,17 @@ func (g *Git) CommonDir() string { return g.commonDir }
 // directories, and so does a repository recreated at the same path, whose
 // predecessor's checkouts outlive it.
 //
-// A failed Provision removes the branch and checkout it created, and leaves
-// any that existed before the call. Provision fails
-// with [orchestrator.ErrInvalidTask] when id is empty, "." or "..", or
+// Provision also completes an earlier call for id whose result was lost. It
+// returns an existing checkout when that is at the expected path, unlocked, on
+// sluice/<id> at baseBranch's current commit, and holds no modified, untracked
+// or ignored file; it adds the checkout when only the branch exists, at that
+// commit. Any other existing branch or checkout is refused with
+// [orchestrator.ErrInvalidTask] and left untouched.
+//
+// Calls for one repository run one at a time, because git fails when two
+// worktrees are added at once; waiting ends when ctx does. A failed Provision
+// removes the branch and checkout it created, and leaves any that existed
+// before the call. Provision fails with [orchestrator.ErrInvalidTask] when id is empty, "." or "..", or
 // contains a path separator, and with [orchestrator.ErrInvalidConfig] when
 // baseBranch is empty or starts with "-", when the resolved worktree path is
 // relative or contains a .git component, or when the repo-id file is empty.
@@ -118,17 +120,123 @@ func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir
 	if err := os.MkdirAll(filepath.Dir(worktreeDir), 0o700); err != nil {
 		return "", "", "", err
 	}
-	_, statErr := os.Lstat(worktreeDir)
-	newDir := errors.Is(statErr, fs.ErrNotExist)
-	// Creating the branch on its own, and first, shows that it is this call's
-	// to delete if the checkout fails.
-	if _, err := runGit(ctx, g.repoRoot, "branch", branch, baseSHA); err != nil {
+	unlock, err := g.lockProvision(ctx)
+	if err != nil {
 		return "", "", "", err
 	}
-	if _, err := runGit(ctx, g.repoRoot, "worktree", "add", worktreeDir, branch); err != nil {
-		return "", "", "", errors.Join(err, g.unprovision(ctx, worktreeDir, newDir, branch, baseSHA))
+	defer unlock()
+
+	if err := g.checkout(ctx, worktreeDir, branch, baseSHA); err != nil {
+		return "", "", "", err
 	}
 	return worktreeDir, branch, baseSHA, nil
+}
+
+// checkout puts branch at baseSHA into worktreeDir, creating whatever is
+// missing.
+func (g *Git) checkout(ctx context.Context, worktreeDir, branch, baseSHA string) error {
+	ref := "refs/heads/" + branch
+	tip, err := runGit(ctx, g.repoRoot, "for-each-ref", "--format=%(objectname)", ref)
+	if err != nil {
+		return err
+	}
+	_, statErr := os.Lstat(worktreeDir)
+	newDir := errors.Is(statErr, fs.ErrNotExist)
+	newBranch := tip == ""
+
+	if newBranch {
+		// Creating the branch on its own, and first, shows that it is this
+		// call's to delete if the checkout fails.
+		if _, err := runGit(ctx, g.repoRoot, "branch", branch, baseSHA); err != nil {
+			return err
+		}
+	} else {
+		present, err := g.inspect(ctx, worktreeDir, ref, tip, baseSHA)
+		if err != nil || present {
+			return err
+		}
+	}
+
+	if _, err := runGit(ctx, g.repoRoot, "worktree", "add", worktreeDir, branch); err != nil {
+		return errors.Join(err, g.unprovision(ctx, worktreeDir, newDir, newBranch, ref, baseSHA))
+	}
+	return nil
+}
+
+// inspect decides what may be done with an existing branch. present reports an
+// untouched checkout already at worktreeDir; false with a nil error means the
+// branch has no checkout and worktreeDir is free.
+func (g *Git) inspect(ctx context.Context, worktreeDir, ref, tip, baseSHA string) (present bool, err error) {
+	refuse := func(why string) (bool, error) {
+		return false, fmt.Errorf("%s already exists and %s; sluice will not reuse or delete it, so remove it (git worktree remove, git branch -D) or choose another task id: %w",
+			ref, why, orchestrator.ErrInvalidTask)
+	}
+	if tip != baseSHA {
+		return refuse("is not at the base commit")
+	}
+
+	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return false, err
+	}
+	var atDir, holder *linkedWorktree
+	for _, wt := range parseWorktrees(list) {
+		if samePath(wt.path, worktreeDir) {
+			atDir = &wt
+		}
+		if wt.branch == ref {
+			holder = &wt
+		}
+	}
+
+	_, statErr := os.Lstat(worktreeDir)
+	switch {
+	case atDir == nil && holder == nil && errors.Is(statErr, fs.ErrNotExist):
+		return false, nil
+	case atDir == nil || holder == nil || atDir.path != holder.path:
+		return refuse("does not match the checkout at " + worktreeDir)
+	case atDir.locked || atDir.prunable:
+		return refuse("its checkout at " + worktreeDir + " is locked or broken")
+	}
+
+	status, err := runGitRaw(ctx, worktreeDir, "status", "--porcelain=v1", "-z", "-uall", "--ignored")
+	if err != nil {
+		return false, err
+	}
+	if status != "" {
+		return refuse("its checkout at " + worktreeDir + " has changes")
+	}
+	return true, nil
+}
+
+// lockProvision takes the repository-wide provisioning lock. The kernel
+// releases it if the process dies.
+func (g *Git) lockProvision(ctx context.Context) (unlock func(), err error) {
+	f, err := os.OpenFile(filepath.Join(g.commonDir, "sluice", "provision.lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: fixed name under the git common dir
+	if err != nil {
+		return nil, err
+	}
+	unlock = func() {
+		if err := f.Close(); err != nil {
+			slog.Warn("release provisioning lock", "err", err)
+		}
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // G115: file descriptors fit in int
+		switch {
+		case err == nil:
+			return unlock, nil
+		case !errors.Is(err, syscall.EWOULDBLOCK):
+			unlock()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			unlock()
+			return nil, ctx.Err()
+		case <-time.After(lockPoll):
+		}
+	}
 }
 
 // OpenDirFS returns a read-only [fs.FS] rooted at worktreeDir.
@@ -240,17 +348,19 @@ func (g *Git) Remove(ctx context.Context, worktreeDir string, deleteBranch bool,
 	return nil
 }
 
-// unprovision undoes a failed checkout. git can fail after the worktree is in
-// place, when a post-checkout hook exits non-zero.
-func (g *Git) unprovision(ctx context.Context, worktreeDir string, newDir bool, branch, baseSHA string) error {
+// unprovision undoes a failed checkout. A git killed partway through leaves a
+// locked, partial worktree, which takes --force twice to remove.
+func (g *Git) unprovision(ctx context.Context, worktreeDir string, newDir, newBranch bool, ref, baseSHA string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	var removeErr error
+	var removeErr, branchErr error
 	if _, err := os.Lstat(worktreeDir); newDir && err == nil {
-		_, removeErr = runGit(ctx, g.repoRoot, "worktree", "remove", "--force", worktreeDir)
+		_, removeErr = runGit(ctx, g.repoRoot, "worktree", "remove", "--force", "--force", worktreeDir)
 	}
-	_, branchErr := runGit(ctx, g.repoRoot, "update-ref", "-d", "refs/heads/"+branch, baseSHA)
+	if newBranch {
+		_, branchErr = runGit(ctx, g.repoRoot, "update-ref", "-d", ref, baseSHA)
+	}
 	return errors.Join(removeErr, branchErr)
 }
 
@@ -263,7 +373,9 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 func runGitRaw(ctx context.Context, dir string, args ...string) (string, error) {
-	fullArgs := append([]string{"-C", dir}, args...)
+	// Command-line config outranks the repository's, so no hook or fsmonitor
+	// command it names can run.
+	fullArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...) //nolint:gosec // G204: git invoked directly without a shell over validated repository paths
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
 
@@ -298,12 +410,6 @@ func (g *Git) worktreeDirFor(id string) (string, error) {
 }
 
 func (g *Git) stateRoot() (string, error) {
-	if raw := strings.TrimSpace(g.stateDir); raw != "" {
-		if !filepath.IsAbs(raw) {
-			return "", fmt.Errorf("state dir %q must be absolute: %w", g.stateDir, orchestrator.ErrInvalidConfig)
-		}
-		return canonicalPath(raw)
-	}
 	// Per the XDG Base Directory Specification, relative XDG_STATE_HOME values
 	// are invalid and ignored in favor of $HOME/.local/state.
 	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); filepath.IsAbs(xdg) {
@@ -425,6 +531,48 @@ func canonicalPath(p string) (string, error) {
 		}
 		missing = append([]string{filepath.Base(dir)}, missing...)
 	}
+}
+
+// linkedWorktree is one record of `git worktree list`.
+type linkedWorktree struct {
+	path, branch     string
+	locked, prunable bool
+}
+
+// parseWorktrees reads `git worktree list --porcelain -z`, where each
+// attribute ends in NUL and an empty one ends a record.
+func parseWorktrees(raw string) []linkedWorktree {
+	var out []linkedWorktree
+	var wt linkedWorktree
+	for attr := range strings.SplitSeq(raw, "\x00") {
+		key, val, _ := strings.Cut(attr, " ")
+		switch key {
+		case "worktree":
+			wt.path = val
+		case "branch":
+			wt.branch = val
+		case "locked":
+			wt.locked = true
+		case "prunable":
+			wt.prunable = true
+		case "":
+			if wt.path != "" {
+				out = append(out, wt)
+			}
+			wt = linkedWorktree{}
+		}
+	}
+	return out
+}
+
+// samePath reports whether a and b name one existing file, or are equal.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }
 
 func hasDotGitComponent(p string) bool {
