@@ -55,7 +55,28 @@ type RunStore interface {
 	Archive(ctx context.Context, id string) error
 }
 
+// BranchTip is what a run's checkout holds, as [Workspace.Tip] found it.
+type BranchTip struct {
+	// SHA is the commit checked out.
+	SHA string
+	// OnBranch is true when the checkout is on the run's branch, rather than
+	// detached or on another one.
+	OnBranch bool
+	// Parents, Message and Changed describe the commit, and Clean the checkout.
+	// All four are zero when SHA is the commit it was compared with.
+	Parents []string
+	Message string
+	// Changed lists the paths that differ from the compared commit, both names
+	// of a rename included.
+	Changed []string
+	// Clean is true when no file is modified, staged, untracked or ignored.
+	Clean bool
+}
+
 type Workspace interface {
+	// Tip reports what worktreeDir holds compared with commit since, without
+	// changing it.
+	Tip(ctx context.Context, worktreeDir, branch, since string) (BranchTip, error)
 	Provision(ctx context.Context, id, baseBranch string) (worktreeDir, branch, baseSHA string, err error)
 	OpenDirFS(worktreeDir string) (fs.FS, error)
 	ResetTo(ctx context.Context, worktreeDir, sha string) error

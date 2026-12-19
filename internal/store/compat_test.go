@@ -504,6 +504,10 @@ func (unprovisionable) Provision(context.Context, string, string) (string, strin
 	return "", "", "", errNoWorktree
 }
 
+func (unprovisionable) Tip(context.Context, string, string, string) (orchestrator.BranchTip, error) {
+	return orchestrator.BranchTip{}, errNoWorktree
+}
+
 func (unprovisionable) OpenDirFS(string) (fs.FS, error) { return nil, errNoWorktree }
 
 func (unprovisionable) ResetTo(context.Context, string, string) error { return errNoWorktree }

@@ -136,7 +136,7 @@ func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir
 // missing.
 func (g *Git) checkout(ctx context.Context, worktreeDir, branch, baseSHA string) error {
 	ref := "refs/heads/" + branch
-	tip, err := runGit(ctx, g.repoRoot, "for-each-ref", "--format=%(objectname)", ref)
+	tip, err := g.branchTip(ctx, branch)
 	if err != nil {
 		return err
 	}
@@ -331,21 +331,109 @@ func (g *Git) FinalizeTurn(ctx context.Context, worktreeDir string, mask orchest
 	return newSHA, changed, nil, nil
 }
 
-// Remove deletes worktreeDir via git worktree remove, and deletes branch when
-// deleteBranch is true.
-func (g *Git) Remove(ctx context.Context, worktreeDir string, deleteBranch bool, branch string) error {
-	if _, err := runGit(ctx, g.repoRoot, "worktree", "remove", "--force", worktreeDir); err != nil {
+// Tip reports what worktreeDir holds compared with commit since. It satisfies
+// [orchestrator.Workspace].
+func (g *Git) Tip(ctx context.Context, worktreeDir, branch, since string) (orchestrator.BranchTip, error) {
+	var tip orchestrator.BranchTip
+	sha, err := runGit(ctx, worktreeDir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return tip, err
+	}
+	ref, err := runGit(ctx, worktreeDir, "rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return tip, err
+	}
+	tip.SHA, tip.OnBranch = sha, ref == "refs/heads/"+branch
+	if sha == since {
+		return tip, nil
+	}
+
+	commit, err := runGitRaw(ctx, worktreeDir, "log", "-1", "--format=%P%x00%B", sha, "--")
+	if err != nil {
+		return tip, err
+	}
+	parents, message, _ := strings.Cut(commit, "\x00")
+	tip.Parents, tip.Message = strings.Fields(parents), message
+
+	changed, err := runGitRaw(ctx, worktreeDir, "diff", "--name-only", "-z", "--no-renames", since, sha, "--")
+	if err != nil {
+		return tip, err
+	}
+	for p := range strings.SplitSeq(changed, "\x00") {
+		if p != "" {
+			tip.Changed = append(tip.Changed, p)
+		}
+	}
+
+	status, err := runGitRaw(ctx, worktreeDir, "status", "--porcelain=v1", "-z", "-uall", "--ignored")
+	if err != nil {
+		return tip, err
+	}
+	tip.Clean = status == ""
+	return tip, nil
+}
+
+// CheckLeftover reports whether it is safe to finish removing a run whose
+// checkout may already be gone, as after a land or drop that stopped before it
+// was saved. With the checkout present it allows anything. Without it, branch
+// must still be at headSHA, or be absent when needBranch is false.
+func (g *Git) CheckLeftover(ctx context.Context, worktreeDir, branch, headSHA string, needBranch bool) error {
+	if _, err := os.Lstat(worktreeDir); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if deleteBranch && branch != "" {
-		if strings.HasPrefix(branch, "-") {
-			return fmt.Errorf("invalid branch name %q", branch)
-		}
-		if _, err := runGit(ctx, g.repoRoot, "branch", "-D", branch); err != nil {
+	tip, err := g.branchTip(ctx, branch)
+	switch {
+	case err != nil:
+		return err
+	case tip == "" && needBranch:
+		return fmt.Errorf("checkout %s and branch %s are both gone, so there is nothing to land; use drop", worktreeDir, branch)
+	case tip != "" && tip != headSHA:
+		return fmt.Errorf("checkout %s is gone and branch %s is at %s, not the run's %s; sluice will not delete or hand over commits it cannot account for", worktreeDir, branch, tip, headSHA)
+	}
+	return nil
+}
+
+// Remove deletes worktreeDir via git worktree remove, and deletes branch when
+// deleteBranch is true. Either one already being gone is not an error.
+func (g *Git) Remove(ctx context.Context, worktreeDir string, deleteBranch bool, branch string) error {
+	registered, err := g.registered(ctx, worktreeDir)
+	if err != nil {
+		return err
+	}
+	// git reports the failure for a directory it does not know.
+	if _, err := os.Lstat(worktreeDir); registered || !errors.Is(err, fs.ErrNotExist) {
+		if _, err := runGit(ctx, g.repoRoot, "worktree", "remove", "--force", worktreeDir); err != nil {
 			return err
 		}
 	}
-	return nil
+	if !deleteBranch || branch == "" {
+		return nil
+	}
+	if strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	tip, err := g.branchTip(ctx, branch)
+	if err != nil || tip == "" {
+		return err
+	}
+	_, err = runGit(ctx, g.repoRoot, "branch", "-D", branch)
+	return err
+}
+
+func (g *Git) registered(ctx context.Context, worktreeDir string) (bool, error) {
+	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(parseWorktrees(list), func(wt linkedWorktree) bool {
+		return samePath(wt.path, worktreeDir)
+	}), nil
+}
+
+// branchTip returns the commit branch points at, or "" when there is no such
+// branch.
+func (g *Git) branchTip(ctx context.Context, branch string) (string, error) {
+	return runGit(ctx, g.repoRoot, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
 }
 
 // unprovision undoes a failed checkout. A git killed partway through leaves a
