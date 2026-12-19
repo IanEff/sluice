@@ -74,12 +74,12 @@ Column meanings:
 
 | Backend | Vendor | Role | Rendered args | Doubles | Real backend | Live vendor | End to end |
 |---|---|---|---|---|---|---|---|
-| Seatbelt (macOS) | codex | writer | yes | yes | CI, and local | canary, CLI 0.178.0, 12 of 12 escapes blocked | codex writing, codex reviewing, one forced repair passed (2026-12-16, `allow_same_vendor`) |
-| Seatbelt (macOS) | codex | reviewer | yes | yes | CI, and local | same run as above | same run as above |
-| Seatbelt (macOS) | claude | writer | yes | yes | CI, and local | no login on the test machine | none |
-| Seatbelt (macOS) | claude | reviewer | yes | yes | CI, and local | no login on the test machine | none |
-| Seatbelt (macOS) | agy | writer | yes | yes | CI, and local | no login on the test machine | none |
-| Seatbelt (macOS) | agy | reviewer | yes | yes | CI, and local | no login on the test machine | none |
+| Seatbelt (macOS) | codex | writer | yes | yes | CI, and local | canary, CLI 0.178.0, 12 of 12 escapes blocked; cross-vendor runs below | codex reviewing: one forced repair passed (2026-12-16, `allow_same_vendor`); claude reviewing: one repair passed (2026-12-19) |
+| Seatbelt (macOS) | codex | reviewer | yes | yes | CI, and local | same canary run as above | codex writing (2026-12-16, `allow_same_vendor`); no cross-vendor review yet |
+| Seatbelt (macOS) | claude | writer | yes | yes | CI, and local | one turn, edit refused, nothing changed (2026-12-19); not rerun since | none |
+| Seatbelt (macOS) | claude | reviewer | yes | yes | CI, and local | cross-vendor run below (2026-12-19) | codex writing: approved after one repair, toy repository (2026-12-19) |
+| Seatbelt (macOS) | agy | writer | yes | yes | CI, and local | never run | none |
+| Seatbelt (macOS) | agy | reviewer | yes | yes | CI, and local | never run | none |
 | bubblewrap (Linux) | codex | writer | yes | yes | CI | none | none |
 | bubblewrap (Linux) | codex | reviewer | yes | yes | CI | none | none |
 | bubblewrap (Linux) | claude | writer | yes | yes | CI | none | none |
@@ -99,10 +99,21 @@ CI runs on a hosted runner that is not the author's machine, so a pass there sho
 What is not covered by anything above:
 
 - **Failure attribution.** Executor, verify and engine tests show that a wrapper exiting before the trampoline halts as infrastructure while the same exit code from a check that ran is repaired. The CLI test covers a missing executable, not a failing wrapper. No live evidence on Linux.
-- **Cross-vendor.** Nobody has run a writer from one vendor and a reviewer from another. The only live run is codex reviewing codex.
+- **Cross-vendor.** Only codex writing with claude reviewing has completed, on a toy repository. Claude writing with codex reviewing has not reached a review, and no cross-vendor run has been made on this repository.
 - **Linux, live.** No vendor turn has run under `bwrap`.
 
 The fake agent exercises offline repair, citation filtering, refusal and resume. It says nothing about model quality.
+
+### Live cross-vendor runs
+
+Both ran on 2026-12-19 on macOS under Seatbelt, against a toy repository, with every turn confined. The run records name neither the macOS version nor the `sluice` commit.
+
+| Writer | Reviewer | Result |
+|---|---|---|
+| codex, `gpt-6-luna`, `codex-cli 0.178.0-alpha.5` | claude, `claude-sonnet-5-5`, Claude Code 2.1.353 | `needs_human`: attempt 1 failed verify, attempt 2 passed and was approved with one non-blocking finding about the diff |
+| claude, `claude-sonnet-5-5`, Claude Code 2.1.353 | codex, `gpt-6-luna`, `codex-cli 0.178.0-alpha.5` | halted on attempt 1, `writer produced no changes`: Claude Code refused to edit under `.git` |
+
+An earlier codex-writes run that day was approved by a claude reviewer that could not read the diff. A confined claude reviewer has since been given `git diff`, `git log` and `git show` ([design §7](design.md#what-was-built)), and the finding in the first row refers to the diff. Both runs also predate the move of worktrees out of `.git`. No claude writer has run since that move, so it is not shown to have fixed the refusal.
 
 Record the OS, backend, role, CLI version and pinned model for every live run. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag.
 

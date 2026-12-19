@@ -220,7 +220,7 @@ No login means the turn halts before the CLI starts (`agent.ErrNoLogin`). [READM
 - `TurnPolicy` treats a literal directory with a trailing `/**` such as `.github/**` as a concrete path. Other wildcard patterns are checked at checkpoint acceptance. `bwrap` can only mount over paths that exist when the turn starts, so a `.github/` the writer creates is also caught after the turn.
 - Linux has no unix-socket filter; abstract-namespace sockets stay reachable while the network is open.
 
-The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. No live `claude` or `agy` turn has run, and under `bwrap` only the kernel-sandbox tests have (on CI).
+The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. The canary has not been run against `claude` or `agy`. `claude` has taken live turns in cross-vendor runs ([results](evaluation.md#live-cross-vendor-runs)), `agy` has not, and under `bwrap` only the kernel-sandbox tests have run (on CI).
 
 ## 8. Build order
 
