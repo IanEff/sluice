@@ -72,7 +72,8 @@ func New(x Executor) *Floor {
 // shared spec.Timeout, short-circuiting on the first failed check. It fails
 // with [orchestrator.ErrInvalidConfig] when the command list or timeout is
 // invalid or when spec.RequireKernelSandbox is set and the Executor cannot
-// confine; with [ErrCheckNotRun] when a command could not be set up or
+// confine; with [orchestrator.ErrSetupFailed] and [ErrCheckNotRun] when the
+// home or scratch directory could not be prepared; with [ErrCheckNotRun] when a command could not be set up or
 // started; and with the context's error when ctx is canceled. After either of
 // the last two, the result still lists every command attempted, the failing
 // one last. Running unconfined reports [UnconfinedNote].
@@ -99,7 +100,7 @@ func (f *Floor) RunFloor(ctx context.Context, spec orchestrator.VerifySpec) (orc
 	}
 	tmpl, notChecked, cleanup, err := prepare(mode, spec.WorktreeDir)
 	if err != nil {
-		return orchestrator.VerifyResult{}, fmt.Errorf("prepare verify environment: %w: %w", err, ErrCheckNotRun)
+		return orchestrator.VerifyResult{}, fmt.Errorf("prepare verify environment: %w: %w: %w", err, orchestrator.ErrSetupFailed, ErrCheckNotRun)
 	}
 	defer func() {
 		if err := cleanup(); err != nil {

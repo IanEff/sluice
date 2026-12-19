@@ -44,8 +44,13 @@ type LiveCLI struct {
 // Missing credentials and a required but unavailable sandbox fail with
 // [orchestrator.ErrInvalidConfig] before launch; a turn that never started
 // fails with [ErrTurnNotStarted]; a turn that started and ran past
-// spec.Timeout fails with [orchestrator.ErrTurnTimedOut]; cancellation returns
-// the context's error.
+// spec.Timeout fails with [orchestrator.ErrTurnTimedOut], or with
+// [ErrAPIUnavailable] when claude was still retrying its API; cancellation
+// returns the context's error. A failure to prepare a confined turn also wraps
+// [orchestrator.ErrSetupFailed].
+//
+// A claude turn's Stdout is its final answer, or everything it printed when it
+// gave none, and its Refused lists the file edits claude denied.
 func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.TurnOutput{}, err
@@ -80,11 +85,11 @@ func (l *LiveCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec, req executor.Request) (orchestrator.TurnOutput, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return orchestrator.TurnOutput{}, fmt.Errorf("resolve home for agent sandbox: %w", err)
+		return orchestrator.TurnOutput{}, fmt.Errorf("resolve home for agent sandbox: %w: %w", err, orchestrator.ErrSetupFailed)
 	}
 	scratch, err := sandbox.NewScratch()
 	if err != nil {
-		return orchestrator.TurnOutput{}, err
+		return orchestrator.TurnOutput{}, fmt.Errorf("%w: %w", err, orchestrator.ErrSetupFailed)
 	}
 	defer func() {
 		if err := scratch.Remove(); err != nil {
@@ -105,7 +110,7 @@ func (l *LiveCLI) invokeConfined(ctx context.Context, spec orchestrator.TurnSpec
 
 	req.Policy, err = TurnPolicy(spec, scratch.Root, sandbox.DefaultHiddenPaths(home))
 	if err != nil {
-		return orchestrator.TurnOutput{}, err
+		return orchestrator.TurnOutput{}, fmt.Errorf("agent sandbox policy: %w: %w", err, orchestrator.ErrSetupFailed)
 	}
 	req.Env = sandbox.OverrideEnv(scratch.Env(environ), login.env...)
 	return runTurn(ctx, l.Exec, spec, login.secrets, req)
@@ -176,7 +181,8 @@ const reviewerTools = "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git 
 // outer sandbox enforces the boundary; when false the vendor's sandbox flags
 // stay on and claude writers get no shell. claude turns load neither the
 // worktree's settings, hooks and CLAUDE.md nor its MCP servers — the writer may
-// have edited them. Empty models fail with
+// have edited them. claude reports in "stream-json", which
+// [LiveCLI.Invoke] reads back into plain output. Empty models fail with
 // [orchestrator.ErrUnpinnedModel] and unsupported vendors with
 // [orchestrator.ErrInvalidConfig].
 func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, args []string, stdin string, err error) {
@@ -198,7 +204,7 @@ func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, 
 		case confined && spec.Role == orchestrator.RoleReviewer:
 			tools = reviewerTools
 		}
-		args = []string{"-p", "--model", model, "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", tools}
+		args = []string{"-p", "--model", model, "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", tools}
 	case "codex":
 		mode := "read-only"
 		switch {

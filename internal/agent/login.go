@@ -87,7 +87,7 @@ func stageLogin(vendor string, scratch *sandbox.Scratch, environ []string, home 
 		}
 		staged := filepath.Join(dir, "auth.json")
 		if err := os.WriteFile(staged, original, 0o600); err != nil { //nolint:gosec // G703: staged is inside sluice's own scratch tree, never agent-chosen
-			return stagedLogin{}, fmt.Errorf("stage codex login: %w", err)
+			return stagedLogin{}, fmt.Errorf("stage codex login: %w: %w", err, orchestrator.ErrSetupFailed)
 		}
 		return stagedLogin{env: loginEnv, syncBack: func() error {
 			return syncCodexLogin(staged, hostAuth, original)
@@ -180,7 +180,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 func scratchConfigDir(scratch *sandbox.Scratch, name string) (string, error) {
 	dir := filepath.Join(scratch.Home, name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create scratch vendor config: %w", err)
+		return "", fmt.Errorf("create scratch vendor config: %w: %w", err, orchestrator.ErrSetupFailed)
 	}
 	return dir, nil
 }

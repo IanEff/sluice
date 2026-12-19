@@ -38,12 +38,14 @@ Findings 1 to 4 were shown with planted files and each CLI run directly. No full
 
 `claude` turns load no project settings, hooks, MCP servers or `CLAUDE.md`. A repository that relied on `claude` reading `CLAUDE.md` must list it in `steering_files`. Checked against `claude` 2.1.353 with planted files and the fake API: the same files took effect without the flags, none did with them, and a writer could still `Write`.
 
+`claude` turns also pass `--output-format stream-json --verbose`. A writer that changed nothing after a refused `Edit`, `Write` or `NotebookEdit` halts as `edit_refused`, and a turn killed while its last event was `api_retry` halts as `agent_failed` without spending an attempt (findings 8 and 13). Checked against `claude` 2.1.353 and the fake API for the event shapes; no live vendor turn has run with these flags. One transient retry followed by a single response longer than the rest of the timeout is also read as an outage.
+
 ## What is left
 
 | Work | Issue |
 |---|---|
 | Writer-controlled `AGENTS.md`, `codex` and `agy` project config, reviewer tool restriction | [#49](https://github.com/IanEff/sluice/issues/49) |
-| Refused edits, empty output and outages recorded as the wrong outcome | [#50](https://github.com/IanEff/sluice/issues/50) |
+| `agy` empty output after a denied tool recorded as the wrong outcome | [#50](https://github.com/IanEff/sluice/issues/50) |
 | `codex` approval policy and project docs | [#51](https://github.com/IanEff/sluice/issues/51) |
 | `agy` adapter | [#52](https://github.com/IanEff/sluice/issues/52) |
 | Adapter tests against the installed CLI and a fake model API | [#53](https://github.com/IanEff/sluice/issues/53) |

@@ -13,6 +13,12 @@ import (
 // [HaltInfra].
 var ErrTurnTimedOut = errors.New("agent turn timed out")
 
+// ErrSetupFailed is wrapped by a [VendorCLI], [Verifier] or
+// [PrerequisiteChecker] error when sluice could not prepare the environment —
+// home directory, scratch tree, staged login or sandbox policy — so nothing
+// was started. The engine halts such a run as [HaltSetup].
+var ErrSetupFailed = errors.New("sluice setup failed")
+
 type TurnRole string
 
 const (
@@ -43,6 +49,9 @@ type TurnOutput struct {
 	// returns it alongside a non-nil error too, and leaves it nil only when
 	// it refused before starting anything.
 	Execution *Execution
+	// Refused names each file edit the agent CLI reported refusing to make, as
+	// tool and path; nil when it reported none or cannot report them.
+	Refused []string
 }
 
 type RunStore interface {

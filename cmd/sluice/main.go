@@ -757,6 +757,8 @@ var haltCauses = map[orchestrator.HaltCategory]string{
 	orchestrator.HaltCanceled:     "you interrupted sluice; `sluice resume` repeats the stage that was running",
 	orchestrator.HaltInterrupted:  "sluice died mid-stage; `sluice resume` repeats it",
 	orchestrator.HaltPrerequisite: "refused before anything started; fix the login, sandbox, or config",
+	orchestrator.HaltSetup:        "sluice could not prepare the turn or check; fix what the reason names (home, temp space, permissions), then resume",
+	orchestrator.HaltRefused:      "the agent CLI refused the writer's edits, so no code was judged; change the task or its paths, then resume",
 	orchestrator.HaltNotStarted:   "a command never ran, so the code was not evaluated; fix the environment",
 	orchestrator.HaltAgentFailed:  "an agent CLI ran and failed",
 	orchestrator.HaltBadVerdict:   "the reviewer's output was not a usable verdict",
