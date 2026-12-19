@@ -2,8 +2,10 @@ package agent_test
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,19 +65,19 @@ func TestBuildVendorArgv_Success(t *testing.T) {
 		},
 		"BuildVendorArgv when codex writer is confined turns off codex's own sandbox": {
 			spec: writer("codex", "gpt-5.4"), confined: true,
-			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "danger-full-access", "-"}, "task"},
+			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "danger-full-access", "-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-"}, "task"},
 		},
 		"BuildVendorArgv when codex reviewer is confined turns off codex's own sandbox": {
 			spec: reviewer("codex", "gpt-5.4"), confined: true,
-			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "danger-full-access", "-"}, "task"},
+			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "danger-full-access", "-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-"}, "task"},
 		},
 		"BuildVendorArgv when codex writer is unconfined keeps workspace-write": {
 			spec: writer("codex", "gpt-5.4"),
-			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "workspace-write", "-"}, "task"},
+			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "workspace-write", "-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-"}, "task"},
 		},
 		"BuildVendorArgv when codex reviewer is unconfined keeps read-only": {
 			spec: reviewer("codex", "gpt-5.4"),
-			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "read-only", "-"}, "task"},
+			want: argvResult{"codex", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "read-only", "-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-"}, "task"},
 		},
 		"BuildVendorArgv when agy writer is confined drops --sandbox and sets accept-edits": {
 			spec: writer("agy", "gemini-2.5-pro"), confined: true,
@@ -87,7 +89,7 @@ func TestBuildVendorArgv_Success(t *testing.T) {
 		},
 		"BuildVendorArgv when Pin.Binary is a bare command name overrides default vendor binary": {
 			spec: orchestrator.TurnSpec{Role: orchestrator.RoleWriter, Pin: orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5.4", Binary: "  codex-nightly "}, Prompt: "task"},
-			want: argvResult{"codex-nightly", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "workspace-write", "-"}, "task"},
+			want: argvResult{"codex-nightly", []string{"exec", "--ephemeral", "--model", "gpt-5.4", "--sandbox", "workspace-write", "-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-"}, "task"},
 		},
 		"BuildVendorArgv when Pin.Binary is a relative path resolves to an absolute path": {
 			spec: orchestrator.TurnSpec{Role: orchestrator.RoleReviewer, Pin: orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro", Binary: relOverride}, Prompt: "task"}, confined: true,
@@ -123,6 +125,52 @@ func TestBuildVendorArgv_Success(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A worktree the operator's codex config trusts would otherwise start its MCP
+// servers. codex keys trust by resolved path, and only an inline table carries
+// a path holding dots or quotes through -c.
+func TestBuildVendorArgv_CodexWorktreeTrust(t *testing.T) {
+	t.Parallel()
+
+	resolved := filepath.Join(canonicalTempDir(t), `.claude "wt" v0.1`)
+	if err := os.Mkdir(resolved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(resolved, link); err != nil {
+		t.Fatal(err)
+	}
+	quoted := `"` + strings.ReplaceAll(resolved, `"`, `\"`) + `"`
+	want := "projects={" + quoted + `={trust_level="untrusted"}}`
+
+	for name, dir := range map[string]string{
+		"BuildVendorArgv when the codex worktree is a resolved path marks it untrusted":      resolved,
+		"BuildVendorArgv when the codex worktree is a symlink marks its target as untrusted": link,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, args, _, err := agent.BuildVendorArgv(orchestrator.TurnSpec{
+				Role: orchestrator.RoleReviewer, Pin: orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5.4"}, WorktreeDir: dir,
+			}, true)
+			if err != nil {
+				t.Fatalf("BuildVendorArgv() unexpected err: %v", err)
+			}
+			if !slices.Contains(args, want) {
+				t.Errorf("BuildVendorArgv() args = %q, want %q among them", args, want)
+			}
+		})
+	}
+}
+
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestBuildVendorArgv_Error(t *testing.T) {
@@ -191,6 +239,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
   "${SSH_AUTH_SOCK:-}"
 `)
 
+	wt := canonicalTempDir(t)
 	cases := map[string]struct {
 		vendor     string
 		model      string
@@ -209,7 +258,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			vendor: "codex",
 			model:  "gpt-5.4",
 			role:   orchestrator.RoleWriter,
-			wantStdout: "args=exec --ephemeral --model gpt-5.4 --sandbox workspace-write -\n" +
+			wantStdout: `args=exec --ephemeral --model gpt-5.4 --sandbox workspace-write -c approval_policy="never" -c project_doc_max_bytes=0 -c projects={"` + wt + `"={trust_level="untrusted"}} -` + "\n" +
 				"prompt=check wiring\n" +
 				"ant= oai=[redacted] agy= ssh=\n",
 		},
@@ -229,7 +278,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			got, err := router.Invoke(t.Context(), orchestrator.TurnSpec{
 				Role:        tc.role,
 				Pin:         orchestrator.AgentPin{Vendor: tc.vendor, Model: tc.model, Binary: stub},
-				WorktreeDir: t.TempDir(),
+				WorktreeDir: wt,
 				Attempt:     1,
 				Prompt:      "check wiring",
 				Timeout:     5 * time.Second,
