@@ -41,6 +41,9 @@ type Engine struct {
 // [Run] in [StatusQueued], and drives it via [Engine.RunUntilStop] until it
 // stops in [StatusNeedsHuman] or [StatusHalted].
 //
+// When a landed or dropped run already has task.ID, it is first moved aside
+// with [RunStore.Archive], so the two runs' records never mix.
+//
 // Refuses before provisioning a worktree when:
 //   - cfg or task fails validation (returns the validation error),
 //   - runs currently in [StatusNeedsHuman] number at least cfg.MaxNeedsHuman
@@ -68,9 +71,13 @@ func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, erro
 	}
 
 	needsHuman := 0
+	reused := false
 	for _, existing := range runs {
-		if existing.Task.ID == task.ID && existing.Status != StatusLanded && existing.Status != StatusDropped {
-			return Run{}, fmt.Errorf("run %q already active: %w", task.ID, ErrInvalidTask)
+		if existing.Task.ID == task.ID {
+			if existing.Status != StatusLanded && existing.Status != StatusDropped {
+				return Run{}, fmt.Errorf("run %q already active: %w", task.ID, ErrInvalidTask)
+			}
+			reused = true
 		}
 		if existing.Status == StatusNeedsHuman {
 			needsHuman++
@@ -79,6 +86,12 @@ func (e *Engine) StartNew(ctx context.Context, cfg Config, task Task) (Run, erro
 
 	if needsHuman >= cfg.MaxNeedsHuman {
 		return Run{}, fmt.Errorf("%w: %d/%d runs awaiting review", ErrBackPressureFull, needsHuman, cfg.MaxNeedsHuman)
+	}
+
+	if reused {
+		if err := e.Store.Archive(ctx, task.ID); err != nil {
+			return Run{}, err
+		}
 	}
 
 	now := e.now()
