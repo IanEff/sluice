@@ -160,9 +160,17 @@ func protectedRelPaths(deny []string) []string {
 	return slices.Compact(rels)
 }
 
+// reviewerTools is what a confined claude reviewer may use: read and search
+// tools, plus git's read-only inspection commands, so it can run the
+// "git diff <base>..<head>" its prompt asks for. Without them it sees only the
+// final files and never what the writer changed. Any other shell command stays
+// off, and the kernel sandbox keeps the worktree read-only regardless.
+const reviewerTools = "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+
 // BuildVendorArgv translates spec into the executable, CLI flags,
 // and stdin payload for "claude", "codex", or "agy". Any role other than
-// [orchestrator.RoleWriter] receives read-only tools. confined reports
+// [orchestrator.RoleWriter] receives read-only tools; a claude reviewer in a
+// confined turn also gets git's read-only commands ([reviewerTools]). confined reports
 // whether sluice's kernel sandbox wraps the turn: when true the vendor's own
 // sandbox is switched off and a writer may run shell commands, because the
 // outer sandbox enforces the boundary; when false the vendor's sandbox flags
@@ -185,6 +193,8 @@ func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, 
 			tools = "Read,Edit,Write,Glob,Grep,Bash"
 		case writer:
 			tools = "Read,Edit,Write,Glob,Grep"
+		case confined && spec.Role == orchestrator.RoleReviewer:
+			tools = reviewerTools
 		}
 		args = []string{"-p", "--model", model, "--allowedTools", tools}
 	case "codex":

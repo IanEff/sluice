@@ -49,8 +49,12 @@ func TestBuildVendorArgv_Success(t *testing.T) {
 			spec: writer("claude", "claude-sonnet-4-6"),
 			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--allowedTools", "Read,Edit,Write,Glob,Grep"}, "task"},
 		},
-		"BuildVendorArgv when claude reviewer is confined restricts allowedTools to Read,Glob,Grep": {
+		"BuildVendorArgv when claude reviewer is confined may also run git diff, log and show and nothing else": {
 			spec: reviewer("  CLAUDE ", "claude-opus-4-6"), confined: true,
+			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--allowedTools", "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"}, "task"},
+		},
+		"BuildVendorArgv when claude reviewer is unconfined gets no shell at all": {
+			spec: reviewer("claude", "claude-opus-4-6"),
 			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--allowedTools", "Read,Glob,Grep"}, "task"},
 		},
 		"BuildVendorArgv when claude has empty role fails closed to read-only allowedTools": {

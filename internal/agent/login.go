@@ -60,7 +60,10 @@ func stageLogin(vendor string, scratch *sandbox.Scratch, environ []string, home 
 		if err != nil {
 			return stagedLogin{}, err
 		}
-		return stagedLogin{env: []string{"CLAUDE_CONFIG_DIR=" + dir}, syncBack: noSync}, nil
+		// Claude's shell tool makes its working files under /tmp/claude-<uid>
+		// unless told otherwise, a path the sandbox rightly refuses; without
+		// this setting no Bash command can run in a confined claude turn.
+		return stagedLogin{env: []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_CODE_TMPDIR=" + scratch.Tmp}, syncBack: noSync}, nil
 
 	case "codex":
 		dir, err := scratchConfigDir(scratch, ".codex")

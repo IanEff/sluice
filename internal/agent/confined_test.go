@@ -52,12 +52,12 @@ func confinedSpec(t *testing.T, role orchestrator.TurnRole, vendor, stub string)
 }
 
 func TestLiveCLIInvoke_Confined(t *testing.T) {
-	t.Run("Invoke when claude writer is confined runs with a scratch HOME and config dir, no host IPC, and a writable worktree", func(t *testing.T) {
+	t.Run("Invoke when claude writer is confined runs with a scratch HOME, config dir and shell-tool temp dir, no host IPC, and a writable worktree", func(t *testing.T) {
 		setupHost(t)
 		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oat-token")
 		t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
 		t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
-		stub := writeScript(t, `printf 'home=%s cfg=%s tok=%s ls=%s ssh=%s\n' "$HOME" "$CLAUDE_CONFIG_DIR" "$CLAUDE_CODE_OAUTH_TOKEN" "${ANTIGRAVITY_LS_ADDRESS:-}" "${SSH_AUTH_SOCK:-}"`)
+		stub := writeScript(t, `printf 'home=%s cfg=%s tmp=%s tok=%s ls=%s ssh=%s\n' "$HOME" "$CLAUDE_CONFIG_DIR" "$CLAUDE_CODE_TMPDIR" "$CLAUDE_CODE_OAUTH_TOKEN" "${ANTIGRAVITY_LS_ADDRESS:-}" "${SSH_AUTH_SOCK:-}"`)
 
 		rec := newRecordingExecutor(t)
 		spec := confinedSpec(t, orchestrator.RoleWriter, "claude", stub)
@@ -73,7 +73,7 @@ func TestLiveCLIInvoke_Confined(t *testing.T) {
 			t.Fatalf("Run called %d times, want 1", len(policies))
 		}
 		scratch := policies[0].WritablePaths[0]
-		want := "home=" + filepath.Join(scratch, "home") + " cfg=" + filepath.Join(scratch, "home", ".claude") + " tok=[redacted] ls= ssh=\n"
+		want := "home=" + filepath.Join(scratch, "home") + " cfg=" + filepath.Join(scratch, "home", ".claude") + " tmp=" + filepath.Join(scratch, "tmp") + " tok=[redacted] ls= ssh=\n"
 		if diff := cmp.Diff(want, got.Stdout); diff != "" {
 			t.Errorf("child env mismatch (-want +got):\n%s", diff)
 		}
