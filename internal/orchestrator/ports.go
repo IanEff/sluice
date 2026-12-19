@@ -49,6 +49,10 @@ type RunStore interface {
 	Save(ctx context.Context, r Run) error
 	Load(ctx context.Context, id string) (Run, error)
 	List(ctx context.Context) ([]Run, error)
+	// Archive moves the record and transcripts of run id out of the way of a
+	// new run with the same ID, keeping them. After it, Load and List no longer
+	// report that run.
+	Archive(ctx context.Context, id string) error
 }
 
 type Workspace interface {

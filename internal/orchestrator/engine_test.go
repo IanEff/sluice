@@ -285,6 +285,11 @@ func (m *memStore) List(_ context.Context) ([]orchestrator.Run, error) {
 	return slices.Collect(maps.Values(m.runs)), nil
 }
 
+func (m *memStore) Archive(_ context.Context, id string) error {
+	delete(m.runs, id)
+	return nil
+}
+
 type stubWorkspace struct {
 	files   fstest.MapFS
 	commits int

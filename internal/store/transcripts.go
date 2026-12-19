@@ -26,7 +26,8 @@ func (s *Store) TranscriptDir(id string) string {
 // [orchestrator.TranscriptStore]. A run id that fails the same check as
 // [Store.Save], or a name that is not a plain file name, wraps
 // [orchestrator.ErrInvalidTask]. Nothing deletes a transcript: a dropped run
-// keeps its files, which are the record of what happened.
+// keeps its files, which are the record of what happened, and
+// [Store.Archive] moves them aside before the ID is used again.
 func (s *Store) SaveTranscript(ctx context.Context, id, name string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err

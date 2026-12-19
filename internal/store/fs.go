@@ -111,6 +111,32 @@ func (s *Store) Save(ctx context.Context, r orchestrator.Run) error {
 	return nil
 }
 
+// Archive moves run id's run.json and transcripts into
+// <root>/<id>/previous/<created>/, where <created> is the run's CreatedAt in
+// UTC, leaving the run's lock in place. It satisfies [orchestrator.RunStore].
+// run.json moves last, so a call interrupted partway finishes into the same
+// directory when repeated. It fails as [Store.Load] does when the record is
+// missing or unreadable.
+func (s *Store) Archive(ctx context.Context, id string) error {
+	r, err := s.Load(ctx, id)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(s.rootDir, id)
+	dest := filepath.Join(dir, "previous", r.CreatedAt.UTC().Format("20060102T150405.000000000Z"))
+	if err := os.MkdirAll(dest, 0o750); err != nil {
+		return err
+	}
+	err = os.Rename(s.TranscriptDir(id), filepath.Join(dest, "transcripts"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("archive transcripts of run %q: %w", id, err)
+	}
+	if err := os.Rename(filepath.Join(dir, "run.json"), filepath.Join(dest, "run.json")); err != nil {
+		return fmt.Errorf("archive record of run %q: %w", id, err)
+	}
+	return nil
+}
+
 // Load reads the run with the given id. A missing record wraps
 // [fs.ErrNotExist]; every other failure names the run.json path and wraps
 // [ErrUnsupportedSchema], [ErrContradictoryRecord], or the decoding error.
