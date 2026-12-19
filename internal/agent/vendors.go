@@ -174,7 +174,9 @@ const reviewerTools = "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git 
 // whether sluice's kernel sandbox wraps the turn: when true the vendor's own
 // sandbox is switched off and a writer may run shell commands, because the
 // outer sandbox enforces the boundary; when false the vendor's sandbox flags
-// stay on and claude writers get no shell. Empty models fail with
+// stay on and claude writers get no shell. claude turns load neither the
+// worktree's settings, hooks and CLAUDE.md nor its MCP servers — the writer may
+// have edited them. Empty models fail with
 // [orchestrator.ErrUnpinnedModel] and unsupported vendors with
 // [orchestrator.ErrInvalidConfig].
 func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, args []string, stdin string, err error) {
@@ -196,7 +198,7 @@ func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, 
 		case confined && spec.Role == orchestrator.RoleReviewer:
 			tools = reviewerTools
 		}
-		args = []string{"-p", "--model", model, "--allowedTools", tools}
+		args = []string{"-p", "--model", model, "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", tools}
 	case "codex":
 		mode := "read-only"
 		switch {
