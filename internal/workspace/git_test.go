@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -16,6 +18,26 @@ import (
 )
 
 var _ orchestrator.Workspace = (*workspace.Git)(nil)
+
+func TestMain(m *testing.M) {
+	stateDir, err := os.MkdirTemp("", "sluice-workspace-test-state-*")
+	if err != nil {
+		slog.Error("create test XDG_STATE_HOME", "err", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv("XDG_STATE_HOME", stateDir); err != nil {
+		if rmErr := os.RemoveAll(stateDir); rmErr != nil {
+			slog.Warn("remove test XDG_STATE_HOME", "path", stateDir, "err", rmErr)
+		}
+		slog.Error("set test XDG_STATE_HOME", "err", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(stateDir); err != nil {
+		slog.Warn("remove test XDG_STATE_HOME", "path", stateDir, "err", err)
+	}
+	os.Exit(code)
+}
 
 const initialAppSrc = "package app\n\nfunc Run() int {\n\treturn 1\n}\n"
 
@@ -336,14 +358,130 @@ func TestGitVerifyFindings(t *testing.T) {
 	}
 }
 
+func TestGitWorktreeStateDir_Success(t *testing.T) {
+	t.Run("Provision with NewWithStateDir resolves symlinks places worktree outside .git and isolates same-basename clones", func(t *testing.T) {
+		t.Parallel()
+
+		rawRoot := t.TempDir()
+		resolvedRoot, err := filepath.EvalSymlinks(rawRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		realState := filepath.Join(resolvedRoot, "real-state")
+		if err := os.MkdirAll(realState, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symlinkState := filepath.Join(resolvedRoot, "linked-state")
+		if err := os.Symlink(realState, symlinkState); err != nil {
+			t.Fatal(err)
+		}
+
+		repoA := initRepoAt(t, filepath.Join(resolvedRoot, "clone-a", "repo"))
+		repoB := initRepoAt(t, filepath.Join(resolvedRoot, "clone-b", "repo"))
+
+		wsA := workspace.NewWithStateDir(repoA.RepoRoot(), repoA.CommonDir(), symlinkState)
+		wsB := workspace.NewWithStateDir(repoB.RepoRoot(), repoB.CommonDir(), symlinkState)
+
+		wtA, _, _, err := wsA.Provision(t.Context(), "fix-add", "main")
+		if err != nil {
+			t.Fatalf("wsA.Provision() unexpected err: %v", err)
+		}
+		wtB, _, _, err := wsB.Provision(t.Context(), "fix-add", "main")
+		if err != nil {
+			t.Fatalf("wsB.Provision() unexpected err: %v", err)
+		}
+
+		wantPrefix := filepath.Join(realState, "sluice", "worktrees") + string(filepath.Separator)
+		if !strings.HasPrefix(wtA, wantPrefix) {
+			t.Errorf("wtA = %q, want canonical prefix %q", wtA, wantPrefix)
+		}
+		if !strings.HasPrefix(wtB, wantPrefix) {
+			t.Errorf("wtB = %q, want canonical prefix %q", wtB, wantPrefix)
+		}
+		if wtA == wtB {
+			t.Errorf("same-basename clones collided at %q", wtA)
+		}
+		for seg := range strings.SplitSeq(filepath.ToSlash(wtA), "/") {
+			if strings.EqualFold(seg, ".git") {
+				t.Errorf("worktree path %q contains a .git segment", wtA)
+			}
+		}
+	})
+
+	t.Run("Provision via Open uses XDG_STATE_HOME when absolute and falls back to HOME/.local/state when empty or relative", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ws, _ := initRepo(t)
+		xdgAbs := filepath.Join(root, "custom-xdg-state")
+		fakeHome := filepath.Join(root, "fake-home")
+
+		cases := map[string]struct {
+			xdg        string
+			wantPrefix string
+		}{
+			"Provision when XDG_STATE_HOME is absolute provisions under XDG_STATE_HOME/sluice/worktrees": {
+				xdg:        xdgAbs,
+				wantPrefix: filepath.Join(xdgAbs, "sluice", "worktrees") + string(filepath.Separator),
+			},
+			"Provision when XDG_STATE_HOME is empty falls back to HOME/.local/state/sluice/worktrees": {
+				xdg:        "",
+				wantPrefix: filepath.Join(fakeHome, ".local", "state", "sluice", "worktrees") + string(filepath.Separator),
+			},
+			"Provision when XDG_STATE_HOME is relative ignores it and falls back to HOME/.local/state/sluice/worktrees": {
+				xdg:        "relative/state",
+				wantPrefix: filepath.Join(fakeHome, ".local", "state", "sluice", "worktrees") + string(filepath.Separator),
+			},
+		}
+
+		i := 0
+		for name, tc := range cases {
+			i++
+			taskID := "xdg-case-" + string(rune('a'+i))
+			t.Run(name, func(t *testing.T) {
+				t.Setenv("HOME", fakeHome)
+				t.Setenv("XDG_STATE_HOME", tc.xdg)
+
+				wtDir, _, _, err := ws.Provision(t.Context(), taskID, "main")
+				if err != nil {
+					t.Fatalf("Provision() unexpected err: %v", err)
+				}
+				if !strings.HasPrefix(wtDir, tc.wantPrefix) {
+					t.Errorf("Provision() worktreeDir = %q, want prefix %q", wtDir, tc.wantPrefix)
+				}
+			})
+		}
+	})
+}
+
+func initRepoAt(t *testing.T, repoDir string) *workspace.Git {
+	t.Helper()
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repoDir, "init", "-b", "main")
+	writeFile(t, filepath.Join(repoDir, "app.go"), initialAppSrc)
+	gitRun(t, repoDir, "add", "-A")
+	gitRun(t, repoDir, "-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-m", "initial")
+	ws, err := workspace.Open(t.Context(), repoDir)
+	if err != nil {
+		t.Fatalf("Open(%s) unexpected err: %v", repoDir, err)
+	}
+	return ws
+}
+
 func TestGitProvision_Error(t *testing.T) {
 	t.Parallel()
 
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 
+	dotGitState := filepath.Join(t.TempDir(), ".git", "state")
+
 	cases := map[string]struct {
 		useCanceled bool
+		stateDir    string
 		id          string
 		baseBranch  string
 		wantErr     error
@@ -364,6 +502,18 @@ func TestGitProvision_Error(t *testing.T) {
 			baseBranch: "--help",
 			wantErr:    orchestrator.ErrInvalidConfig,
 		},
+		"Provision when explicit stateDir is relative returns ErrInvalidConfig": {
+			stateDir:   "relative/state",
+			id:         "valid",
+			baseBranch: "main",
+			wantErr:    orchestrator.ErrInvalidConfig,
+		},
+		"Provision when stateDir contains a .git component returns ErrInvalidConfig": {
+			stateDir:   dotGitState,
+			id:         "valid",
+			baseBranch: "main",
+			wantErr:    orchestrator.ErrInvalidConfig,
+		},
 	}
 
 	for name, tc := range cases {
@@ -371,6 +521,9 @@ func TestGitProvision_Error(t *testing.T) {
 			t.Parallel()
 
 			_, ws, _ := initRepo(t)
+			if tc.stateDir != "" {
+				ws = workspace.NewWithStateDir(ws.RepoRoot(), ws.CommonDir(), tc.stateDir)
+			}
 			ctx := t.Context()
 			if tc.useCanceled {
 				ctx = canceledCtx

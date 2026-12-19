@@ -5,6 +5,8 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,11 +19,20 @@ import (
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
 
-// Git manages linked git worktrees under <git-common-dir>/sluice/worktrees,
-// satisfying [orchestrator.Workspace].
+const repoDigestBytes = 6
+
+// Git manages linked git worktrees outside the repository's .git directory,
+// satisfying [orchestrator.Workspace]. Worktrees live under
+// $XDG_STATE_HOME/sluice/worktrees/<repo-key>/<id> (or
+// $HOME/.local/state/sluice/worktrees/<repo-key>/<id> when XDG_STATE_HOME is
+// unset or relative) — coding-agent CLIs treat .git ancestors as git internals
+// and refuse edits inside them. Git never places a worktree under a .git path
+// component and never lets changes outside a turn's [orchestrator.FileMask]
+// survive [Git.FinalizeTurn].
 type Git struct {
 	repoRoot  string // absolute top-level checkout path
 	commonDir string // absolute shared .git directory
+	stateDir  string // explicit state root override; empty consults XDG_STATE_HOME or $HOME/.local/state
 }
 
 // Open resolves dir's repository root and shared .git directory via git rev-parse.
@@ -40,9 +51,20 @@ func Open(ctx context.Context, dir string) (*Git, error) {
 	return New(root, common), nil
 }
 
-// New constructs a [Git] bound to pre-resolved repository and .git common paths.
+// New constructs a [Git] bound to pre-resolved repository and .git common
+// paths, resolving its worktree state root from XDG_STATE_HOME or
+// $HOME/.local/state.
 func New(repoRoot, commonDir string) *Git {
 	return &Git{repoRoot: repoRoot, commonDir: commonDir}
+}
+
+// NewWithStateDir constructs a [Git] that provisions worktrees under
+// <stateDir>/sluice/worktrees instead of consulting XDG_STATE_HOME. An empty
+// stateDir behaves like [New]; a relative stateDir or one containing a .git
+// path component is refused by [Git.Provision] with
+// [orchestrator.ErrInvalidConfig].
+func NewWithStateDir(repoRoot, commonDir, stateDir string) *Git {
+	return &Git{repoRoot: repoRoot, commonDir: commonDir, stateDir: stateDir}
 }
 
 // RepoRoot returns the absolute top-level repository checkout path.
@@ -51,8 +73,16 @@ func (g *Git) RepoRoot() string { return g.repoRoot }
 // CommonDir returns the absolute shared .git directory path.
 func (g *Git) CommonDir() string { return g.commonDir }
 
-// Provision creates an isolated worktree at <commonDir>/sluice/worktrees/<id>
-// on new branch sluice/<id> rooted at baseBranch's commit SHA.
+// Provision creates an isolated worktree at
+// <stateDir>/sluice/worktrees/<repo-key>/<id> on new branch sluice/<id> rooted
+// at baseBranch's commit SHA, returning the symlink-resolved worktree path,
+// branch name, and base SHA. <repo-key> pairs the sanitized repository
+// directory name with a 6-byte SHA-256 hex digest of the canonical
+// [Git.CommonDir] so clones sharing a basename do not collide. Provision fails
+// with [orchestrator.ErrInvalidTask] when id is empty, "." or "..", or
+// contains a path separator, and with [orchestrator.ErrInvalidConfig] when
+// baseBranch is empty or starts with "-" or when the resolved worktree path
+// is relative or contains a .git component.
 func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir, branch, baseSHA string, err error) {
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
 		return "", "", "", fmt.Errorf("worktree id %q: %w", id, orchestrator.ErrInvalidTask)
@@ -61,14 +91,18 @@ func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir
 		return "", "", "", fmt.Errorf("base branch %q: %w", baseBranch, orchestrator.ErrInvalidConfig)
 	}
 
+	worktreeDir, err = g.worktreeDirFor(id)
+	if err != nil {
+		return "", "", "", err
+	}
+
 	baseSHA, err = runGit(ctx, g.repoRoot, "rev-parse", "--verify", baseBranch+"^{commit}")
 	if err != nil {
 		return "", "", "", err
 	}
 
 	branch = "sluice/" + id
-	worktreeDir = filepath.Join(g.commonDir, "sluice", "worktrees", id)
-	if err := os.MkdirAll(filepath.Dir(worktreeDir), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(worktreeDir), 0o700); err != nil {
 		return "", "", "", err
 	}
 	if _, err := runGit(ctx, g.repoRoot, "worktree", "add", "-b", branch, worktreeDir, baseSHA); err != nil {
@@ -211,6 +245,112 @@ func runGitRaw(ctx context.Context, dir string, args ...string) (string, error) 
 	}
 
 	return stdout.String(), nil
+}
+
+func (g *Git) worktreeDirFor(id string) (string, error) {
+	root, err := g.stateRoot()
+	if err != nil {
+		return "", err
+	}
+	key, err := g.repoKey()
+	if err != nil {
+		return "", err
+	}
+	wt := filepath.Join(root, "sluice", "worktrees", key, id)
+	if hasDotGitComponent(wt) {
+		return "", fmt.Errorf("worktree path %q contains a .git component: %w", wt, orchestrator.ErrInvalidConfig)
+	}
+	return wt, nil
+}
+
+func (g *Git) stateRoot() (string, error) {
+	if raw := strings.TrimSpace(g.stateDir); raw != "" {
+		if !filepath.IsAbs(raw) {
+			return "", fmt.Errorf("state dir %q must be absolute: %w", g.stateDir, orchestrator.ErrInvalidConfig)
+		}
+		return canonicalPath(raw)
+	}
+	// Per the XDG Base Directory Specification, relative XDG_STATE_HOME values
+	// are invalid and ignored in favor of $HOME/.local/state.
+	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); filepath.IsAbs(xdg) {
+		return canonicalPath(xdg)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home for worktree state dir: %w", err)
+	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("home dir %q must be absolute: %w", home, orchestrator.ErrInvalidConfig)
+	}
+	return canonicalPath(filepath.Join(home, ".local", "state"))
+}
+
+func (g *Git) repoKey() (string, error) {
+	canonCommon, err := canonicalPath(g.commonDir)
+	if err != nil {
+		return "", err
+	}
+	canonRoot, err := canonicalPath(g.repoRoot)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(canonCommon))
+	return repoSlug(filepath.Base(canonRoot)) + "-" + hex.EncodeToString(sum[:repoDigestBytes]), nil
+}
+
+// repoSlug maps a repository directory name to an ASCII path segment with no
+// dots or leading dashes, so even a hidden directory never produces a
+// dot-prefixed component under the worktree root.
+func repoSlug(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "repo"
+	}
+	return slug
+}
+
+// canonicalPath resolves symlinks in p, or in its nearest existing ancestor
+// when p does not exist yet, so macOS /tmp and /var aliases match the paths
+// git and Seatbelt observe.
+func canonicalPath(p string) (string, error) {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if !filepath.IsAbs(clean) {
+		return "", fmt.Errorf("path %q must be absolute: %w", p, orchestrator.ErrInvalidConfig)
+	}
+	var missing []string
+	for dir := clean; ; dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{resolved}, missing...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("resolve %q: %w", dir, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return clean, nil
+		}
+		missing = append([]string{filepath.Base(dir)}, missing...)
+	}
+}
+
+func hasDotGitComponent(p string) bool {
+	for seg := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePorcelainZ extracts every touched path from `git status --porcelain=v1 -z`.

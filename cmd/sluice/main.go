@@ -477,10 +477,11 @@ func printCommandHelp(w io.Writer, sub string) bool {
 		fmt.Fprint(w, `Usage:
   sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]
 
-Dispatches a task in an isolated worktree (<git-common-dir>/sluice/worktrees/<id>)
-on branch sluice/<id>. Enforces FileMask write boundaries, runs Config.Verify
-commands sequentially, and invokes a read-only cross-vendor reviewer when verify
-passes. Refuses with exit 2 if runs in needs_human have reached max_needs_human.
+Dispatches a task in an isolated worktree ($XDG_STATE_HOME/sluice/worktrees/<repo>/<id>,
+default ~/.local/state/sluice/worktrees/<repo>/<id>) on branch sluice/<id>.
+Enforces FileMask write boundaries, runs Config.Verify commands sequentially,
+and invokes a read-only cross-vendor reviewer when verify passes. Refuses with
+exit 2 if runs in needs_human have reached max_needs_human.
 
 Flags:
   -task <path>    Path to task TOML file defining id, goal, and allowed_paths (required)

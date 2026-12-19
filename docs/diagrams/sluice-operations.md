@@ -144,9 +144,9 @@ The backend constrains execution; the workspace decides which resulting changes 
 
 ---
 
-## 4. On-Disk Repository & Common-Dir Layout
+## 4. On-Disk Repository, Common-Dir & State Layout
 
-`sluice` keeps all scratch checkouts and state records inside `<git-common-dir>/sluice/` so the operator's primary working tree and index are never dirtied during a run.
+`sluice` keeps run records inside `<git-common-dir>/sluice/runs/` and linked checkouts outside `.git` under `$XDG_STATE_HOME/sluice/worktrees/<repo>-<hash>/` (default `~/.local/state/sluice/worktrees/<repo>-<hash>/`). The operator's primary working tree and index stay untouched, and no checked-out file sits under a `.git` path component.
 
 ```mermaid
 flowchart LR
@@ -158,11 +158,11 @@ flowchart LR
 
     subgraph commondir["Shared Git Directory ({git-common-dir})"]
         refs["refs/heads/sluice/{id}<br/>checkpoint commits:<br/>sluice({id}): attempt 1..N"]
+        runs["sluice/runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>schema 2: Attempts[] with Execution per turn and check,<br/>HaltCategory, NotChecked[]"]
+    end
 
-        subgraph sdir["sluice/"]
-            runs["runs/{id}/run.json<br/>atomic run-*.json.tmp -> rename<br/>schema 2: Attempts[] with Execution per turn and check,<br/>HaltCategory, NotChecked[]"]
-            wt["worktrees/{id}/<br/>isolated linked git worktree<br/>removed on sluice land / drop"]
-        end
+    subgraph statedir["State Directory ($XDG_STATE_HOME/sluice, default ~/.local/state/sluice)"]
+        wt["worktrees/{repo}-{hash}/{id}/<br/>isolated linked git worktree<br/>removed on sluice land / drop"]
     end
 
     toml -->|"config.LoadConfig"| runs

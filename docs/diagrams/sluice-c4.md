@@ -14,7 +14,7 @@ flowchart TB
 
     sluice["sluice<br/>[Go CLI]<br/>Dispatches tasks in isolated worktrees,<br/>enforces FileMask &amp; verify floor,<br/>verifies reviewer citations, persists run.json"]
 
-    git["Local Git Repository<br/>[External System]<br/>{git-common-dir}/sluice/worktrees/{id},<br/>runs/{id}/run.json, sluice/{id} branches"]
+    git["Local Git Repository &amp; XDG State<br/>[External System]<br/>$XDG_STATE_HOME/sluice/worktrees/{repo}-{hash}/{id},<br/>{git-common-dir}/sluice/runs/{id}/run.json, sluice/{id} branches"]
 
     verify["Verify Toolchain<br/>[External System: go test / linters]<br/>Sequential unpiped argv commands<br/>in Setpgid process groups (0 tokens)"]
 
@@ -63,7 +63,7 @@ flowchart TB
 
     arch["internal/architecture<br/>[go test Conformance Suite]<br/>Asserts orchestrator is pure stdlib,<br/>leaves do not cross-import, no library os.Exit/panic."]
 
-    disk["{git-common-dir}/sluice/<br/>runs/{id}/run.json &amp; worktrees/{id}"]
+    disk["{git-common-dir}/sluice/runs/{id}/run.json &amp;<br/>$XDG_STATE_HOME/sluice/worktrees/{repo}-{hash}/{id}"]
     sub["Child Process Groups<br/>git, verify commands, vendor CLIs"]
 
     cmd -->|"Loads sluice.toml &amp; task.toml"| cfg

@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ianeff/sluice/internal/store"
 )
 
 func TestCLIHelp_Success(t *testing.T) {
@@ -215,11 +219,26 @@ allow_red_base = true
 		t.Errorf("backpressure stderr = %q, want capacity message", errBuf.String())
 	}
 
-	// 4. Land fix-answer: preserves branch sluice/fix-answer and frees backpressure slot.
+	// 4. Confirm the provisioned worktree lives under XDG_STATE_HOME (outside .git),
+	// then land fix-answer: removes worktree, preserves branch sluice/fix-answer, frees slot.
+	rec, err := store.New(filepath.Join(repoDir, ".git", "sluice", "runs")).Load(t.Context(), "fix-answer")
+	if err != nil {
+		t.Fatalf("load fix-answer run record: %v", err)
+	}
+	if strings.Contains(filepath.ToSlash(rec.WorktreeDir), "/.git/") {
+		t.Errorf("WorktreeDir %q sits under .git", rec.WorktreeDir)
+	}
+	if _, err := os.Stat(rec.WorktreeDir); err != nil {
+		t.Errorf("WorktreeDir %q missing before land: %v", rec.WorktreeDir, err)
+	}
+
 	out.Reset()
 	errBuf.Reset()
 	if code := run(t.Context(), []string{"land", "fix-answer", "-repo", repoDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("sluice land code = %d, want 0: %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(rec.WorktreeDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("WorktreeDir %q survived land: err = %v", rec.WorktreeDir, err)
 	}
 	if err := exec.Command("git", "-C", repoDir, "rev-parse", "--verify", "sluice/fix-answer").Run(); err != nil {
 		t.Errorf("branch sluice/fix-answer missing after land: %v", err)
