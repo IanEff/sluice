@@ -310,6 +310,10 @@ func (w *stubWorkspace) OpenDirFS(_ string) (fs.FS, error) {
 	return w.files, nil
 }
 
+func (w *stubWorkspace) Tip(_ context.Context, _, _, since string) (orchestrator.BranchTip, error) {
+	return orchestrator.BranchTip{SHA: since, OnBranch: true}, nil
+}
+
 func (w *stubWorkspace) ResetTo(_ context.Context, _, _ string) error {
 	return nil
 }

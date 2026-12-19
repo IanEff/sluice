@@ -170,7 +170,7 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 		printRunDetail(stdout, r)
 		if !r.Status.IsTerminalForRun() && !st.InUse(id) {
-			fmt.Fprintf(stdout, "\nNo sluice process is working on this run; it was interrupted in %s. `sluice resume %s` repeats that stage.\n", r.Status, id)
+			fmt.Fprintf(stdout, "\nNo sluice process is working on this run; it was interrupted in %s. `sluice resume %s` recovers it.\n", r.Status, id)
 		}
 		if _, err := os.Stat(st.TranscriptDir(id)); err == nil {
 			fmt.Fprintf(stdout, "\nTranscripts: %s\n", st.TranscriptDir(id))
@@ -231,6 +231,10 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
+	if err := eng.Reconcile(ctx, &r); err != nil {
+		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
+		return 2
+	}
 	r.UpdatedAt = time.Now().UTC()
 	if err := st.Save(ctx, r); err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
@@ -269,7 +273,11 @@ func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if r.WorktreeDir != "" {
-		if err := ws.Remove(ctx, r.WorktreeDir, false, r.Branch); err != nil {
+		err := ws.CheckLeftover(ctx, r.WorktreeDir, r.Branch, r.HeadSHA, true)
+		if err == nil {
+			err = ws.Remove(ctx, r.WorktreeDir, false, r.Branch)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "sluice land: %v\n", err)
 			return 2
 		}
@@ -311,7 +319,11 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if r.WorktreeDir != "" {
-		if err := ws.Remove(ctx, r.WorktreeDir, true, r.Branch); err != nil {
+		err := ws.CheckLeftover(ctx, r.WorktreeDir, r.Branch, r.HeadSHA, false)
+		if err == nil {
+			err = ws.Remove(ctx, r.WorktreeDir, true, r.Branch)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "sluice drop: %v\n", err)
 			return 2
 		}
@@ -515,6 +527,11 @@ Examples:
 Resets a halted run back to the stage where it stopped (queued, writing,
 verifying, or reviewing) and drives it until needs_human or halted. Worktrees
 are hard-reset to the last clean checkpoint SHA before a writing retry.
+
+A checkpoint committed but not saved is adopted without another writer turn. A
+branch that holds anything else stops the run and is left as it is. A run whose
+sluice died during a review halts on the first resume, because the review may
+already have been paid for; resume again to pay for another.
 
 A run that halted on a code or policy veto (attempts used up, a FileMask
 violation, or a writer that changed nothing) is refused: drop it and run the
@@ -755,7 +772,7 @@ var haltCauses = map[orchestrator.HaltCategory]string{
 	orchestrator.HaltBaselineRed:  "the checks fail on the unmodified base; fix the base (or set allow_red_base in the task), then resume to rerun the baseline",
 	orchestrator.HaltBaselineNone: "the checks could not run on the unmodified base; fix the environment, then resume to rerun the baseline",
 	orchestrator.HaltCanceled:     "you interrupted sluice; `sluice resume` repeats the stage that was running",
-	orchestrator.HaltInterrupted:  "sluice died mid-stage; `sluice resume` repeats it",
+	orchestrator.HaltInterrupted:  "sluice died mid-stage; `sluice resume` continues it",
 	orchestrator.HaltPrerequisite: "refused before anything started; fix the login, sandbox, or config",
 	orchestrator.HaltNotStarted:   "a command never ran, so the code was not evaluated; fix the environment",
 	orchestrator.HaltAgentFailed:  "an agent CLI ran and failed",

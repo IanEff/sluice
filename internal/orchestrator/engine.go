@@ -380,8 +380,7 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		return halt(r, StatusWriting, HaltInfra, HaltAgentFailed, fmt.Sprintf("writer exited with code %d", out.ExitCode))
 	}
 
-	commitMsg := fmt.Sprintf("sluice(%s): attempt %d", r.ID, r.Attempt)
-	newSHA, changed, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, commitMsg)
+	newSHA, changed, violations, err := e.Workspace.FinalizeTurn(ctx, r.WorktreeDir, mask, checkpointMessage(r))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -715,19 +714,26 @@ func (e *Engine) PrepareResume(r *Run) error {
 // ([StatusQueued], [StatusWriting], [StatusVerifying] or [StatusReviewing])
 // because the sluice process that owned it died. The caller must first have
 // established, for example by taking the run's lock, that no process still
-// works on it. The stage repeats from its checkpoint; the interruption is
-// recorded in [Run.PriorHalts] because anything the dead process spent on a
-// paid turn left no trace. It refuses any other status without changing r.
+// works on it. The stage repeats from its checkpoint, and the interruption is
+// recorded in [Run.PriorHalts] because a paid turn the dead process started may
+// have left no trace. A review is the exception: whether it completed is
+// unknown, so the run halts as [HaltInterrupted] and only a later
+// [Engine.PrepareResume] pays for another. It refuses any other status without
+// changing r.
 func (e *Engine) RecoverInterrupted(r *Run) error {
 	switch r.Status {
-	case StatusQueued, StatusBaselining, StatusWriting, StatusVerifying, StatusReviewing:
+	case StatusQueued, StatusBaselining, StatusWriting, StatusVerifying:
+	case StatusReviewing:
+		markHalted(r, StatusReviewing, HaltInfra, HaltInterrupted,
+			"sluice stopped during the review, which may already have been paid for; resume again to pay for another")
+		return nil
 	default:
 		return fmt.Errorf("run %q has status %q, which is not an interrupted stage: %w", r.ID, r.Status, ErrResumeRefused)
 	}
 	halted := PriorHalt{
 		Stage:    r.Status,
 		Category: HaltInterrupted,
-		Reason:   "sluice stopped while this stage was running and recorded nothing about it; any paid work in it was lost",
+		Reason:   "sluice stopped while this stage was running and did not record how it ended; paid work in it may be repeated",
 	}
 	if i := slices.IndexFunc(r.Attempts, func(a AttemptRecord) bool { return a.Number == r.Attempt }); i >= 0 {
 		att := r.Attempts[i]
