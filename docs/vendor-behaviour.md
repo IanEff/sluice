@@ -2,7 +2,7 @@
 
 Probed 2026-12-19 against `main` at 11f7253. Vendor CLIs read config from the directory they run in, and a reviewer runs in the directory the writer just edited. `claude` turns now pass `--setting-sources user --strict-mcp-config`; what remains is listed under [What is left](#what-is-left). The `agy` adapter cannot complete a turn and is out of v0.1.
 
-The findings describe the argv as it stood at 11f7253.
+`codex` turns now pass `-c approval_policy="never"`, `-c project_doc_max_bytes=0` and an override marking the worktree untrusted. The findings describe the argv as it stood at 11f7253.
 
 ## The corner
 
@@ -38,15 +38,27 @@ Findings 1 to 4 were shown with planted files and each CLI run directly. No full
 
 `claude` turns load no project settings, hooks, MCP servers or `CLAUDE.md`. A repository that relied on `claude` reading `CLAUDE.md` must list it in `steering_files`. Checked against `claude` 2.1.353 with planted files and the fake API: the same files took effect without the flags, none did with them, and a writer could still `Write`.
 
+`codex` turns never ask for approval, load no `AGENTS.md` of their own, and mark the worktree untrusted, so finding 12 no longer reaches unconfined turns. The adapter tests below showed two things the probe had not:
+
+- A linked worktree inherits the trust of its main checkout. In an operator's trusted repository, the planted MCP server started in the worktree `sluice` made. The override `projects={"<dir>"={trust_level="untrusted"}}` stops it. The dotted form `projects."<dir>".trust_level` does nothing.
+- `codex` 0.121.0 also takes `model_provider` from a trusted project's config, which redirects the turn. The same override stops it.
+
+Not checked against a real ChatGPT login. `codex` 0.178.0-alpha.5 calls `-c` deprecated in `exec --help`, though it still applies all three.
+
+## Adapter tests
+
+`go test -tags integration -run TestAdapterTurn ./internal/agent/` runs the installed `claude` and `codex` through `LiveCLI` against a fake model API. It spends no tokens. It checks that each CLI accepts the command line, that a writer can write and a reviewer cannot, that planted project files take no effect, and that a refused tool call shows up in what the CLI sends back to the model. `sluice` itself does not yet act on that refusal ([#50](https://github.com/IanEff/sluice/issues/50)). A control run without `sluice`'s flags requires the planted files to load, so a fixture the CLI ignores fails.
+
+Each CLI runs under Seatbelt with the network limited to loopback, the operator's home hidden, a scratch `HOME` and fake keys. A CLI not on `PATH` is skipped; `SLUICE_ADAPTER_CLAUDE_BINARY` and `SLUICE_ADAPTER_CODEX_BINARY` name another one. CI does not run these tests. They skip on Linux, where `bwrap` can only cut the network by cutting off the fake API too. An unconfined `codex` turn's own sandbox cannot start inside the test's, so only its command line and config loading are checked. There is no `agy` test while its adapter cannot complete a turn.
+
 ## What is left
 
 | Work | Issue |
 |---|---|
 | Writer-controlled `AGENTS.md`, `codex` and `agy` project config, reviewer tool restriction | [#49](https://github.com/IanEff/sluice/issues/49) |
 | Refused edits, empty output and outages recorded as the wrong outcome | [#50](https://github.com/IanEff/sluice/issues/50) |
-| `codex` approval policy and project docs | [#51](https://github.com/IanEff/sluice/issues/51) |
 | `agy` adapter | [#52](https://github.com/IanEff/sluice/issues/52) |
-| Adapter tests against the installed CLI and a fake model API | [#53](https://github.com/IanEff/sluice/issues/53) |
+| Confirm the `codex` flags on a real ChatGPT login | Paid turn, not yet run |
 
 ## How this was measured
 

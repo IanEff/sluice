@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,10 @@ type step struct {
 	shell string
 	write string // path the claude Write tool creates
 }
+
+// exitStatus finds a command's exit status in a codex tool output, in the
+// JSON newer versions send and the prose older ones do.
+var exitStatus = regexp.MustCompile(`(?:exit_code\\":|Process exited with code )(\d+)`)
 
 // finalAnswer is what the fake model says once its script runs out.
 const finalAnswer = "FAKE-MODEL-DONE"
@@ -119,8 +124,8 @@ func (f *fakeAPI) toolResults() (results []string, refused []bool) {
 		for _, item := range req.Input {
 			if out, ok := item["output"]; ok {
 				s := string(out)
-				failed := strings.Contains(s, `exit_code\":`) && !strings.Contains(s, `exit_code\":0,`)
-				got, bad = append(got, s), append(bad, failed)
+				code := exitStatus.FindStringSubmatch(s)
+				got, bad = append(got, s), append(bad, code != nil && code[1] != "0")
 			}
 		}
 		if len(got) > 0 {

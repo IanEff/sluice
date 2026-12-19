@@ -214,9 +214,11 @@ func TestAdapterTurn_PlantedProjectFiles(t *testing.T) {
 			}
 			want := []string{"base-url", "hook", "instructions", "mcp"}
 			if tc.vendor == "codex" {
-				// codex takes no provider from project config, and runs a
-				// project hook only after the operator trusts that hook.
+				// codex runs a project hook only after the operator trusts that
+				// hook. Whether it takes a provider from project config depends
+				// on the version: 0.121.0 does, 0.178.0 does not.
 				want = []string{"instructions", "mcp"}
+				loaded = slices.DeleteFunc(loaded, func(s string) bool { return s == "base-url" })
 			}
 			if !slices.Equal(loaded, want) {
 				t.Errorf("control loaded %v, want %v; stderr:\n%s", loaded, want, out.Stderr)
