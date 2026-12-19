@@ -43,23 +43,23 @@ func TestBuildVendorArgv_Success(t *testing.T) {
 	}{
 		"BuildVendorArgv when claude writer is confined allows edits and Bash": {
 			spec: writer("claude", "claude-sonnet-4-6"), confined: true,
-			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash"}, "task"},
+			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash"}, "task"},
 		},
 		"BuildVendorArgv when claude writer is unconfined allows edits but no shell": {
 			spec: writer("claude", "claude-sonnet-4-6"),
-			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", "Read,Edit,Write,Glob,Grep"}, "task"},
+			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Edit,Write,Glob,Grep"}, "task"},
 		},
 		"BuildVendorArgv when claude reviewer is confined may also run git diff, log and show and nothing else": {
 			spec: reviewer("  CLAUDE ", "claude-opus-4-6"), confined: true,
-			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"}, "task"},
+			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"}, "task"},
 		},
 		"BuildVendorArgv when claude reviewer is unconfined gets no shell at all": {
 			spec: reviewer("claude", "claude-opus-4-6"),
-			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", "Read,Glob,Grep"}, "task"},
+			want: argvResult{"claude", []string{"-p", "--model", "claude-opus-4-6", "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Glob,Grep"}, "task"},
 		},
 		"BuildVendorArgv when claude has empty role fails closed to read-only allowedTools": {
 			spec: orchestrator.TurnSpec{Pin: orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"}, Prompt: "task"}, confined: true,
-			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--allowedTools", "Read,Glob,Grep"}, "task"},
+			want: argvResult{"claude", []string{"-p", "--model", "claude-sonnet-4-6", "--setting-sources", "user", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Glob,Grep"}, "task"},
 		},
 		"BuildVendorArgv when codex writer is confined turns off codex's own sandbox": {
 			spec: writer("codex", "gpt-5.4"), confined: true,
