@@ -31,7 +31,8 @@ var _ orchestrator.PrerequisiteChecker = (*Router)(nil)
 // exists. The fake vendor needs only its script. It cannot tell whether the
 // pinned model name is valid; only a paid turn shows that.
 //
-// A failure wraps [orchestrator.ErrInvalidConfig] or [ErrNoLogin].
+// A failure wraps [orchestrator.ErrInvalidConfig] or [ErrNoLogin], or
+// [orchestrator.ErrSetupFailed] when the home directory cannot be resolved.
 func (r *Router) CheckPrerequisites(ctx context.Context, _ orchestrator.TurnRole, pin orchestrator.AgentPin, requireSandbox bool) (orchestrator.PrerequisiteReport, error) {
 	vendor := strings.ToLower(strings.TrimSpace(pin.Vendor))
 	if _, ok := r.adapters[vendor]; !ok {
@@ -50,7 +51,7 @@ func (r *Router) CheckPrerequisites(ctx context.Context, _ orchestrator.TurnRole
 		if mode == executor.Confined {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return orchestrator.PrerequisiteReport{}, fmt.Errorf("resolve home: %w", err)
+				return orchestrator.PrerequisiteReport{}, fmt.Errorf("resolve home: %w: %w", err, orchestrator.ErrSetupFailed)
 			}
 			if err := checkLogin(vendor, environ, home); err != nil {
 				return orchestrator.PrerequisiteReport{}, err

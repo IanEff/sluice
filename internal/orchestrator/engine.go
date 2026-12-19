@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -216,7 +217,7 @@ func (e *Engine) stepQueued(ctx context.Context, r *Run) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return halt(r, StatusQueued, HaltInfra, HaltPrerequisite, fmt.Sprintf("%s (%s/%s): %v", role.role, role.pin.Vendor, role.pin.Model, err))
+				return halt(r, StatusQueued, HaltInfra, unstarted(err), fmt.Sprintf("%s (%s/%s): %v", role.role, role.pin.Vendor, role.pin.Model, err))
 			}
 			r.Preflight = append(r.Preflight, PreflightRecord{
 				Role: role.role, Vendor: role.pin.Vendor, Model: role.pin.Model,
@@ -260,7 +261,7 @@ func (e *Engine) stepBaselining(ctx context.Context, r *Run) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		category := HaltPrerequisite
+		category := unstarted(err)
 		if len(res.Commands) > 0 {
 			category = HaltBaselineNone
 			r.Baseline = &BaselineRecord{SHA: r.BaseSHA, Verify: res}
@@ -313,12 +314,20 @@ func markHalted(r *Run, stage RunStatus, kind HaltKind, category HaltCategory, r
 	r.HaltReason = reason
 }
 
-// turnFailure classifies an agent turn that returned an error, from what its
+// unstarted classifies an error from a step that started no process.
+func unstarted(err error) HaltCategory {
+	if errors.Is(err, ErrSetupFailed) {
+		return HaltSetup
+	}
+	return HaltPrerequisite
+}
+
+// turnFailure classifies an agent turn that returned err, from what its
 // adapter reported about the process.
-func turnFailure(x *Execution) HaltCategory {
+func turnFailure(x *Execution, err error) HaltCategory {
 	switch {
 	case x == nil:
-		return HaltPrerequisite
+		return unstarted(err)
 	case !x.Started:
 		return HaltNotStarted
 	default:
@@ -373,7 +382,7 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 			currentAttempt(r).WriterTimedOut = true
 			return spendAttempt(r, StatusWriting, "writer timed out after max_attempts")
 		}
-		return halt(r, StatusWriting, HaltInfra, turnFailure(out.Execution), err.Error())
+		return halt(r, StatusWriting, HaltInfra, turnFailure(out.Execution, err), err.Error())
 	}
 
 	if out.ExitCode != 0 {
@@ -391,6 +400,9 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	if len(violations) > 0 {
 		att.MaskViolations = violations
 		return halt(r, StatusWriting, HaltCode, HaltScope, "writer violated FileMask")
+	}
+	if newSHA == startSHA && len(out.Refused) > 0 {
+		return halt(r, StatusWriting, HaltInfra, HaltRefused, "writer changed nothing and its CLI refused: "+strings.Join(out.Refused, ", "))
 	}
 	if newSHA == startSHA {
 		return halt(r, StatusWriting, HaltCode, HaltNoChange, "writer produced no changes")
@@ -540,7 +552,7 @@ func (e *Engine) stepVerifying(ctx context.Context, r *Run) error {
 		return ctx.Err()
 	}
 	if err != nil {
-		category := HaltPrerequisite
+		category := unstarted(err)
 		if len(res.Commands) > 0 {
 			currentAttempt(r).Verify = &res
 			category = HaltNotStarted
@@ -620,7 +632,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	}
 
 	if invokeErr != nil {
-		return halt(r, StatusReviewing, HaltInfra, turnFailure(out.Execution), invokeErr.Error())
+		return halt(r, StatusReviewing, HaltInfra, turnFailure(out.Execution, invokeErr), invokeErr.Error())
 	}
 	if out.ExitCode != 0 {
 		return halt(r, StatusReviewing, HaltInfra, HaltAgentFailed, fmt.Sprintf("reviewer exited with code %d", out.ExitCode))
