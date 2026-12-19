@@ -106,10 +106,20 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraS
 
 	out := x.Run(ctx, req)
 	hide := redactor(req.Env, extraSecrets)
+	answer, stream := stdout.String(), claudeStream{}
+	if strings.EqualFold(strings.TrimSpace(spec.Pin.Vendor), "claude") {
+		stream = readClaudeStream(answer)
+		if stream.answer != nil {
+			answer = *stream.answer
+		}
+	}
 	facts := orchestrator.TurnOutput{
 		Execution: execution(out),
-		Stdout:    hide(stdout.String()),
+		Stdout:    hide(answer),
 		Stderr:    hide(stderr.String()),
+	}
+	for _, edit := range stream.refused {
+		facts.Refused = append(facts.Refused, hide(edit))
 	}
 	switch out.Phase {
 	case executor.Exited:
@@ -124,6 +134,9 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraS
 	case executor.DeadlineExceeded:
 		if !out.Started {
 			return facts, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
+		}
+		if stream.retrying != "" {
+			return facts, fmt.Errorf("%s turn ran past %s while retrying its API (%s): %w: %w", spec.Pin.Vendor, spec.Timeout, stream.retrying, ErrAPIUnavailable, context.DeadlineExceeded)
 		}
 		return facts, fmt.Errorf("%s turn ran past %s: %w: %w", spec.Pin.Vendor, spec.Timeout, orchestrator.ErrTurnTimedOut, context.DeadlineExceeded)
 	default:

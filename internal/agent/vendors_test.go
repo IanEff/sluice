@@ -201,7 +201,7 @@ printf 'args=%s\nprompt=%s\nant=%s oai=%s agy=%s ssh=%s\n' \
 			vendor: "claude",
 			model:  "claude-opus-4-6",
 			role:   orchestrator.RoleReviewer,
-			wantStdout: "args=-p --model claude-opus-4-6 --setting-sources user --strict-mcp-config --allowedTools Read,Glob,Grep\n" +
+			wantStdout: "args=-p --model claude-opus-4-6 --setting-sources user --strict-mcp-config --output-format stream-json --verbose --allowedTools Read,Glob,Grep\n" +
 				"prompt=check wiring\n" +
 				"ant=[redacted] oai= agy= ssh=\n",
 		},

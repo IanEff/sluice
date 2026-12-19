@@ -42,7 +42,7 @@ go test -race ./... && go vet ./...
 | `sluice drop <id> [-repo <dir>]` | Marks a run `dropped`, freeing its backpressure slot and deleting both the scratch worktree and branch `sluice/<id>` | Run is already `landed` or `dropped` |
 | `sluice help [<command>]` | Prints top-level or per-command flags and exit codes | Unknown `<command>` |
 
-Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that could not start, or reviewer/CLI infrastructure failure).
+Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing and was refused no edit, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that could not start, a writer whose CLI refused its edits and that changed nothing, or reviewer/CLI infrastructure failure).
 
 A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
 
