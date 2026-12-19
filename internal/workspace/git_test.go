@@ -359,8 +359,7 @@ func TestGitVerifyFindings(t *testing.T) {
 }
 
 func TestGitWorktreeStateDir_Success(t *testing.T) {
-	t.Run("Provision with NewWithStateDir resolves symlinks places worktree outside .git and isolates same-basename clones", func(t *testing.T) {
-		t.Parallel()
+	t.Run("Provision when XDG_STATE_HOME is a symlink resolves it places worktree outside .git and isolates same-basename clones", func(t *testing.T) {
 
 		rawRoot := t.TempDir()
 		resolvedRoot, err := filepath.EvalSymlinks(rawRoot)
@@ -379,16 +378,15 @@ func TestGitWorktreeStateDir_Success(t *testing.T) {
 		repoA := initRepoAt(t, filepath.Join(resolvedRoot, "clone-a", "repo"))
 		repoB := initRepoAt(t, filepath.Join(resolvedRoot, "clone-b", "repo"))
 
-		wsA := workspace.NewWithStateDir(repoA.RepoRoot(), repoA.CommonDir(), symlinkState)
-		wsB := workspace.NewWithStateDir(repoB.RepoRoot(), repoB.CommonDir(), symlinkState)
+		t.Setenv("XDG_STATE_HOME", symlinkState)
 
-		wtA, _, _, err := wsA.Provision(t.Context(), "fix-add", "main")
+		wtA, _, _, err := repoA.Provision(t.Context(), "fix-add", "main")
 		if err != nil {
-			t.Fatalf("wsA.Provision() unexpected err: %v", err)
+			t.Fatalf("repoA.Provision() unexpected err: %v", err)
 		}
-		wtB, _, _, err := wsB.Provision(t.Context(), "fix-add", "main")
+		wtB, _, _, err := repoB.Provision(t.Context(), "fix-add", "main")
 		if err != nil {
-			t.Fatalf("wsB.Provision() unexpected err: %v", err)
+			t.Fatalf("repoB.Provision() unexpected err: %v", err)
 		}
 
 		wantPrefix := filepath.Join(realState, "sluice", "worktrees") + string(filepath.Separator)
@@ -477,11 +475,8 @@ func TestGitProvision_Error(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	dotGitState := filepath.Join(t.TempDir(), ".git", "state")
-
 	cases := map[string]struct {
 		useCanceled bool
-		stateDir    string
 		id          string
 		baseBranch  string
 		wantErr     error
@@ -502,18 +497,6 @@ func TestGitProvision_Error(t *testing.T) {
 			baseBranch: "--help",
 			wantErr:    orchestrator.ErrInvalidConfig,
 		},
-		"Provision when explicit stateDir is relative returns ErrInvalidConfig": {
-			stateDir:   "relative/state",
-			id:         "valid",
-			baseBranch: "main",
-			wantErr:    orchestrator.ErrInvalidConfig,
-		},
-		"Provision when stateDir contains a .git component returns ErrInvalidConfig": {
-			stateDir:   dotGitState,
-			id:         "valid",
-			baseBranch: "main",
-			wantErr:    orchestrator.ErrInvalidConfig,
-		},
 	}
 
 	for name, tc := range cases {
@@ -521,9 +504,6 @@ func TestGitProvision_Error(t *testing.T) {
 			t.Parallel()
 
 			_, ws, _ := initRepo(t)
-			if tc.stateDir != "" {
-				ws = workspace.NewWithStateDir(ws.RepoRoot(), ws.CommonDir(), tc.stateDir)
-			}
 			ctx := t.Context()
 			if tc.useCanceled {
 				ctx = canceledCtx
@@ -531,6 +511,33 @@ func TestGitProvision_Error(t *testing.T) {
 			_, _, _, err := ws.Provision(ctx, tc.id, tc.baseBranch)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("Provision(%q, %q) err = %v, want %v", tc.id, tc.baseBranch, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestGitProvisionStateRoot_Error(t *testing.T) {
+	cases := map[string]struct {
+		xdg, home string
+	}{
+		"Provision when XDG_STATE_HOME contains a .git component returns ErrInvalidConfig": {
+			xdg:  filepath.Join(t.TempDir(), ".git", "state"),
+			home: t.TempDir(),
+		},
+		"Provision when XDG_STATE_HOME is unset and HOME is relative returns ErrInvalidConfig": {
+			home: "relative/home",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, ws, _ := initRepo(t)
+			t.Setenv("HOME", tc.home)
+			t.Setenv("XDG_STATE_HOME", tc.xdg)
+
+			_, _, _, err := ws.Provision(t.Context(), "valid", "main")
+			if !errors.Is(err, orchestrator.ErrInvalidConfig) {
+				t.Errorf("Provision() err = %v, want ErrInvalidConfig", err)
 			}
 		})
 	}
