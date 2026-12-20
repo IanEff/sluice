@@ -182,7 +182,7 @@ Inject interruptions before and after effects and on failed saves. Restart with 
 | Transient infrastructure failure | Retry the failed evaluation after prerequisites are restored; do not spend a repair attempt. |
 | Re-evaluate an unchanged candidate | Require an explicit decision and retain the prior result. |
 | Policy violation or no change | Stop. Ordinary resume is not authorization for another writer turn. |
-| Budget exhausted | Require recorded operator authorization for additional work; never reset the budget implicitly. |
+| Budget exhausted | Require recorded operator authorization for additional work; never reset the budget implicitly. Recording it is deferred to version two: until then, drop the run and start again. |
 
 Each writer result is compared with that turn's starting `HeadSHA`, so a first edit followed by an empty repair keeps attempt 1 and stops without verifying or reviewing again. Exercise the remaining decisions through CLI and store reload.
 
