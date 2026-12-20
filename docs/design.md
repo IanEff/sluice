@@ -101,7 +101,7 @@ sluice help   [<command>]
 |---|---|---|
 | `0` | Success | `run` or `resume` reached `needs_human`; `status`, `land`, `drop`, or `help` succeeded |
 | `1` | Code or policy veto | `verify` or review still failing at `max_attempts`, writer still timing out at `max_attempts`, a writer turn that changed nothing and was refused no edit, or `FileMask` violation |
-| `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, a verify command or agent CLI that never started, reviewer crash, timeout, or malformed JSON |
+| `2` | Harness refusal | Bad flags or TOML (unknown keys are rejected), unpinned model, same-vendor pair, backpressure full, missing CLI binary or vendor login, no kernel sandbox without `allow_unsandboxed`, a verify command or agent CLI that never started, sluice failing to prepare one, a writer that changed nothing after a refused edit, reviewer crash, timeout, or malformed JSON |
 
 Keeping `1` and `2` apart is deliberate: a veto is a code or policy judgment; a refusal means the harness could not judge. A check that could not start is a refusal (a shared verify deadline used up by earlier commands is the exception, and counts as a failed check): every command goes through the trampoline in `internal/executor` (§7), so a sandbox wrapper's own exit status is never read as the check's. `HaltCategory` and each `Execution` in the run record say which of the two happened, and `sluice status <id>` prints them; see [execution outcomes](evaluation.md#execution-and-failure-attribution-a1a3).
 

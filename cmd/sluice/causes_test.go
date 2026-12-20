@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
@@ -19,5 +20,15 @@ func TestHaltCauses(t *testing.T) {
 				t.Errorf("haltCauses[%q] is empty", category)
 			}
 		})
+	}
+}
+
+// resume reuses the stored task, so only a new run can carry a changed one.
+func TestHaltCauses_RefusedEditAdvice(t *testing.T) {
+	t.Parallel()
+
+	got := haltCauses[orchestrator.HaltRefused]
+	if !strings.Contains(got, "`sluice drop`") || strings.Contains(got, "then resume") {
+		t.Errorf("haltCauses[edit_refused] = %q, want advice to drop the run, not to change the task and resume", got)
 	}
 }
