@@ -92,7 +92,7 @@ Read the "Real backend" column as one fact per OS, not per vendor: the kernel te
 | Job | Runs | Does not run |
 |---|---|---|
 | `ci` on Ubuntu with bubblewrap installed | Policy enforcement under real `bwrap` (`TestDetect_KernelEnforcement`), the verify floor (`TestFloorRunFloor_KernelSandbox`), and the executor trampoline: the status descriptor survives `--unshare-pid`, and a command killed by a signal reports 128 plus the signal (`TestHostRun_KernelSandbox`, `TestHostRun_KernelSandboxStatusAndSignals`) | Seatbelt-only subtests: they skip on Linux, by name, and the job accepts only those skips |
-| `seatbelt` on macOS | The same tests under `sandbox-exec`, with no skip accepted | The live canary: it needs a vendor login and the `integration` tag, so it stays local-only |
+| `seatbelt` on macOS | The same tests under `sandbox-exec`, with no skip accepted | The live canary (it needs a vendor login) and the adapter tests (they need the vendor CLIs installed). Both carry the `integration` tag and stay local-only |
 
 CI runs on a hosted runner that is not the author's machine, so a pass there shows the backend works on that image and nothing more. The Ubuntu job installs `bwrap` itself and lifts the AppArmor limit on unprivileged user namespaces to do it.
 

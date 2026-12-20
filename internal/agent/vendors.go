@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path"
@@ -175,8 +178,10 @@ const reviewerTools = "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git 
 // sandbox is switched off and a writer may run shell commands, because the
 // outer sandbox enforces the boundary; when false the vendor's sandbox flags
 // stay on and claude writers get no shell. claude turns load neither the
-// worktree's settings, hooks and CLAUDE.md nor its MCP servers — the writer may
-// have edited them. Empty models fail with
+// worktree's settings, hooks and CLAUDE.md nor its MCP servers, and codex
+// turns load neither its AGENTS.md nor, with [orchestrator.TurnSpec.WorktreeDir]
+// set, its .codex directory — the writer may have edited them. codex never asks
+// for approval, which an unattended turn cannot give. Empty models fail with
 // [orchestrator.ErrUnpinnedModel] and unsupported vendors with
 // [orchestrator.ErrInvalidConfig].
 func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, args []string, stdin string, err error) {
@@ -209,7 +214,21 @@ func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, 
 		case writer:
 			mode = "workspace-write"
 		}
-		args = []string{"exec", "--ephemeral", "--model", model, "--sandbox", mode, "-"}
+		args = []string{
+			"exec", "--ephemeral", "--model", model, "--sandbox", mode,
+			// exec otherwise rejects whatever it decides needs approval.
+			"-c", `approval_policy="never"`,
+			// Steering files already arrive in the prompt.
+			"-c", "project_doc_max_bytes=0",
+		}
+		if spec.WorktreeDir != "" {
+			trust, err := untrustedProject(spec.WorktreeDir)
+			if err != nil {
+				return "", nil, "", err
+			}
+			args = append(args, "-c", trust)
+		}
+		args = append(args, "-")
 	case "agy":
 		mode := "plan"
 		if writer {
@@ -229,6 +248,31 @@ func BuildVendorArgv(spec orchestrator.TurnSpec, confined bool) (binary string, 
 		return "", nil, "", err
 	}
 	return bin, args, spec.Prompt, nil
+}
+
+// untrustedProject renders the codex config override that marks dir untrusted
+// for one turn, so a trust entry in the operator's config, for dir or for the
+// repository it is a worktree of, cannot start the project's MCP servers.
+func untrustedProject(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve worktree dir: %w", err)
+	}
+	// codex looks trust up by resolved path. A directory that does not exist
+	// keeps its absolute name, and the turn then fails to start.
+	switch resolved, err := filepath.EvalSymlinks(abs); {
+	case err == nil:
+		abs = resolved
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("resolve worktree dir: %w", err)
+	}
+	// A JSON string is a valid TOML basic string. The inline table is needed:
+	// -c splits a dotted key at every dot, including those in a path.
+	key, err := json.Marshal(abs)
+	if err != nil {
+		return "", fmt.Errorf("quote worktree dir: %w", err)
+	}
+	return "projects={" + string(key) + `={trust_level="untrusted"}}`, nil
 }
 
 func resolveBinary(override, defaultBin string) (string, error) {
