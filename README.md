@@ -92,7 +92,7 @@ What the sandbox does not stop:
 
 ## Staged Roadmap (not wired yet)
 
-- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; reconcile interrupted work on resume and replace the blanket refusal to resume a vetoed run with recorded authorization; score reviewers against fixture repositories with known defects; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
+- **Close `v0.1` (single hardened worker cell):** check both roles' prerequisites and verify `BaseSHA` before the first writer turn; finish reconciling interrupted work on resume; score reviewers against fixture repositories with known defects; and run a live canary under Linux `bwrap`. [docs/evaluation.md](docs/evaluation.md) is the acceptance plan.
 - **`v0.2` (deterministic wave runner & sibling rebase bus):** `plan.toml` ordered `[[waves]]` of `Task`s, pre-flight disjoint-`FileMask` validation across parallel siblings, `flock`-guarded `RunStore` admission, a `WaitGroup.Go` worker pool, inline `sluice run` task flags, and automatic sibling rebase + 0-token `verify` re-runs on `land`.
 - **`v0.3` (`sluice plan` spec & decomposer):** read-only Architect turn (`ReviewerMask()`) that inspects the repository, drafts a short spec and `plan.toml` wave manifest, and pauses at a human approval checkpoint before `v0.2` dispatches workers.
 - **Additional concurrency axes:** multi-vendor concurrent review quorums over clean checkpoint commits and `TestOnlyMask` → `ImplOnlyMask` split test/code passes.
