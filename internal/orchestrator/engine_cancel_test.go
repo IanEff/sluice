@@ -82,7 +82,7 @@ func TestEngineCancel(t *testing.T) {
 func TestEngineRecoverInterrupted(t *testing.T) {
 	t.Parallel()
 
-	for _, status := range []orchestrator.RunStatus{orchestrator.StatusQueued, orchestrator.StatusWriting, orchestrator.StatusVerifying, orchestrator.StatusReviewing} {
+	for _, status := range []orchestrator.RunStatus{orchestrator.StatusQueued, orchestrator.StatusWriting, orchestrator.StatusVerifying} {
 		t.Run("RecoverInterrupted when the run is stuck in "+string(status)+" notes the loss and keeps the stage", func(t *testing.T) {
 			t.Parallel()
 			r := orchestrator.Run{ID: "stuck", Status: status}
@@ -94,6 +94,24 @@ func TestEngineRecoverInterrupted(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("RecoverInterrupted when the run is stuck in reviewing halts it until resumed again", func(t *testing.T) {
+		t.Parallel()
+		eng := &orchestrator.Engine{}
+		r := orchestrator.Run{ID: "stuck", Status: orchestrator.StatusReviewing}
+		if err := eng.RecoverInterrupted(&r); err != nil {
+			t.Fatalf("RecoverInterrupted() unexpected err: %v", err)
+		}
+		if r.Status != orchestrator.StatusHalted || r.LastStage != orchestrator.StatusReviewing || r.HaltCategory != orchestrator.HaltInterrupted {
+			t.Fatalf("run = %s at %s (%s), want halted at reviewing as interrupted", r.Status, r.LastStage, r.HaltCategory)
+		}
+		if err := eng.PrepareResume(&r); err != nil {
+			t.Fatalf("PrepareResume() unexpected err: %v", err)
+		}
+		if r.Status != orchestrator.StatusReviewing || len(r.PriorHalts) != 1 {
+			t.Errorf("run = %s, PriorHalts = %+v, want reviewing and one entry", r.Status, r.PriorHalts)
+		}
+	})
 
 	for _, status := range []orchestrator.RunStatus{orchestrator.StatusHalted, orchestrator.StatusNeedsHuman, orchestrator.StatusLanded, orchestrator.StatusDropped} {
 		t.Run("RecoverInterrupted when the run is "+string(status)+" refuses and changes nothing", func(t *testing.T) {
