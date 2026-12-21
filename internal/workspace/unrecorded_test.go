@@ -17,9 +17,6 @@ func TestGitRemoveUnrecorded_Success(t *testing.T) {
 
 	cases := map[string]struct {
 		leave func(t *testing.T, ws *workspace.Git, dir string)
-		// recorded passes the base commit as the run record would hold it,
-		// instead of leaving RemoveUnrecorded to resolve the base branch.
-		recorded bool
 	}{
 		"RemoveUnrecorded when an untouched checkout and its branch were left removes both": {
 			leave: func(*testing.T, *workspace.Git, string) {},
@@ -29,19 +26,13 @@ func TestGitRemoveUnrecorded_Success(t *testing.T) {
 				gitRun(t, ws.RepoRoot(), "worktree", "remove", dir)
 			},
 		},
-		"RemoveUnrecorded with the recorded base commit after the base branch moved on removes both": {
-			leave: func(t *testing.T, ws *workspace.Git, _ string) {
-				gitRun(t, ws.RepoRoot(), "-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "newer")
-			},
-			recorded: true,
-		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			repoDir, ws, baseSHA := initRepo(t)
+			repoDir, ws, _ := initRepo(t)
 			other, _, _, err := ws.Provision(t.Context(), "other", "main")
 			if err != nil {
 				t.Fatal(err)
@@ -51,12 +42,8 @@ func TestGitRemoveUnrecorded_Success(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.leave(t, ws, dir)
-			recorded := ""
-			if tc.recorded {
-				recorded = baseSHA
-			}
 
-			left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main", recorded)
+			left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main")
 			if err != nil {
 				t.Fatalf("RemoveUnrecorded() unexpected err: %v", err)
 			}
@@ -83,7 +70,7 @@ func TestGitRemoveUnrecorded_Success(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main", "")
+		left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main")
 		if err != nil {
 			t.Fatalf("RemoveUnrecorded() unexpected err: %v", err)
 		}
@@ -154,6 +141,18 @@ func TestGitRemoveUnrecorded_Leftover(t *testing.T) {
 			},
 			keep: "internal/app.go",
 		},
+		"RemoveUnrecorded when the branch is checked out at another path leaves both and says why": {
+			leave: func(t *testing.T, ws *workspace.Git, dir string) {
+				gitRun(t, ws.RepoRoot(), "worktree", "remove", dir)
+				gitRun(t, ws.RepoRoot(), "worktree", "add", "-q", filepath.Join(t.TempDir(), "elsewhere"), "sluice/fix")
+			},
+		},
+		"RemoveUnrecorded when the main checkout has the branch checked out leaves both and says why": {
+			leave: func(t *testing.T, ws *workspace.Git, dir string) {
+				gitRun(t, ws.RepoRoot(), "worktree", "remove", dir)
+				gitRun(t, ws.RepoRoot(), "switch", "-q", "sluice/fix")
+			},
+		},
 		"RemoveUnrecorded when the checkout path holds a directory that is not a checkout leaves it and says why": {
 			leave: func(t *testing.T, ws *workspace.Git, dir string) {
 				gitRun(t, ws.RepoRoot(), "worktree", "remove", dir)
@@ -183,7 +182,7 @@ func TestGitRemoveUnrecorded_Leftover(t *testing.T) {
 			tc.leave(t, ws, dir)
 			branchBefore := gitOutputOrEmpty(repoDir, "for-each-ref", "--format=%(objectname)", "refs/heads/sluice/fix")
 
-			left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main", "")
+			left, err := ws.RemoveUnrecorded(t.Context(), "fix", "main")
 			if err != nil {
 				t.Fatalf("RemoveUnrecorded() unexpected err: %v", err)
 			}
