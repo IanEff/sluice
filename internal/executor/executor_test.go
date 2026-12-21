@@ -556,9 +556,7 @@ func TestHostHolding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := held.Close(); err != nil {
-				t.Fatal(err)
-			}
+			letGo(t, held)
 			contender := openLock(t, lockPath)
 			if err := flock(contender, syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
 				t.Errorf("flock while the command runs: err = %v, want EWOULDBLOCK", err)
@@ -573,6 +571,22 @@ func TestHostHolding(t *testing.T) {
 				t.Errorf("flock after the command exited: err = %v, want the lock free", err)
 			}
 		})
+	}
+}
+
+// letGo drops this process's hold on f, as sluice's death would, without
+// closing f: the executor may still be reading it.
+func letGo(t *testing.T, f *os.File) {
+	t.Helper()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Dup2(int(null.Fd()), int(f.Fd())); err != nil {
+		t.Fatal(err)
+	}
+	if err := null.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

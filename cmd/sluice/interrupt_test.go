@@ -16,7 +16,8 @@ import (
 // TestCompiledBinaryInterrupted starts the real binary on a writer that sleeps
 // and interrupts it three ways. Operator signals must leave a halted run that
 // resumes; a kill leaves a run still marked as working, which resume must
-// take over once nothing holds its lock.
+// take over once nothing holds its lock: the writer outlives the killed sluice
+// and holds it until it exits.
 func TestCompiledBinaryInterrupted(t *testing.T) {
 	t.Parallel()
 
@@ -55,6 +56,9 @@ func TestCompiledBinaryInterrupted(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitErr := cmd.Wait()
+			if !tc.wantHalted {
+				waitUnlocked(t, filepath.Join(sluiceDir, "runs", "slow-cancel", "run.lock"))
+			}
 
 			wantStatus := "writing"
 			if tc.wantHalted {

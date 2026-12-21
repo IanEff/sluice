@@ -134,14 +134,14 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	release, err := st.Lock(task.ID)
+	held, release, err := st.Lock(task.ID)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice run: %v\n", err)
 		return 2
 	}
 	defer release()
 
-	eng, err := newEngine(ws, st, stdout)
+	eng, err := newEngine(ws, st, stdout, held)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice run: %v\n", err)
 		return 2
@@ -204,7 +204,7 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 2
 	}
 	announceRepo(stdout, ws)
-	release, err := st.Lock(id)
+	held, release, err := st.Lock(id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
@@ -216,13 +216,13 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 2
 	}
 
-	eng, err := newEngine(ws, st, stdout)
+	eng, err := newEngine(ws, st, stdout, held)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
-	// Holding the lock proves no live process works on the run, so a run
-	// still in a working stage belongs to a process that died.
+	// Holding the lock proves no live sluice or agent process works on the run,
+	// so a run still in a working stage belongs to a sluice that died.
 	prepare := eng.PrepareResume
 	if !r.Status.IsTerminalForRun() {
 		prepare = eng.RecoverInterrupted
@@ -257,7 +257,7 @@ func cmdLand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	announceRepo(stdout, ws)
-	release, err := st.Lock(id)
+	_, release, err := st.Lock(id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice land: %v\n", err)
 		return 2
@@ -303,7 +303,7 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	announceRepo(stdout, ws)
-	release, err := st.Lock(id)
+	_, release, err := st.Lock(id)
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
 		return 2
@@ -365,13 +365,14 @@ func openEnv(ctx context.Context, repoDir string) (*workspace.Git, *store.Store,
 
 // newEngine wires one [executor.Host] over the detected kernel sandbox into
 // both the verify floor and the agent router, so every process a run starts
-// goes through the same execution boundary.
-func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer) (*orchestrator.Engine, error) {
+// goes through the same execution boundary. Agent processes also inherit held,
+// the run's lock file, so an agent that outlives sluice keeps the run locked.
+func newEngine(ws *workspace.Git, st *store.Store, stdout io.Writer, held *os.File) (*orchestrator.Engine, error) {
 	x, err := executor.New(sandbox.Detect())
 	if err != nil {
 		return nil, err
 	}
-	router := agent.NewRouter(x)
+	router := agent.NewRouter(x.Holding(held))
 	return &orchestrator.Engine{
 		Store:         st,
 		Workspace:     ws,
@@ -527,6 +528,10 @@ Examples:
 Resets a halted run back to the stage where it stopped (queued, writing,
 verifying, or reviewing) and drives it until needs_human or halted. Worktrees
 are hard-reset to the last clean checkpoint SHA before a writing retry.
+
+If sluice was killed and the agent it started is still running, resume, land
+and drop refuse until that process, and anything it left behind holding the run
+lock, has exited.
 
 A checkpoint committed but not saved is adopted without another writer turn. A
 branch that holds anything else stops the run and is left as it is. A run whose

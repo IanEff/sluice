@@ -280,7 +280,7 @@ binary = %[1]q
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	eng, err := newEngine(ws, st, &out)
+	eng, err := newEngine(ws, st, &out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

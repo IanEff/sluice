@@ -118,6 +118,8 @@ type Host struct {
 	// self is the absolute path of a binary whose entry point dispatches
 	// [TrampolineArg] to [RunTrampoline].
 	self string
+	// held is inherited by every command; nil adds nothing.
+	held *os.File
 }
 
 // New returns a [Host] that confines with sb (nil means no sandbox) and
@@ -129,6 +131,16 @@ func New(sb *sandbox.Sandbox) (*Host, error) {
 		return nil, fmt.Errorf("locate sluice executable for trampoline: %w", err)
 	}
 	return &Host{sandbox: sb, self: self}, nil
+}
+
+// Holding returns a copy of h whose commands each inherit f's descriptor, so
+// that a lock taken on f stays held after the caller closes it or dies, until
+// every process that kept the descriptor has exited. h itself is unchanged, and
+// a nil f adds nothing. f must stay open while the returned Host runs commands.
+func (h *Host) Holding(f *os.File) *Host {
+	c := *h
+	c.held = f
+	return &c
 }
 
 // Mode returns the mode a command must use: [Confined] when the sandbox is
@@ -217,7 +229,11 @@ func (h *Host) Run(ctx context.Context, req Request) Outcome {
 	cmd.Stdin = req.Stdin
 	cmd.Stdout = req.Stdout
 	cmd.Stderr = req.Stderr
+	// The status pipe comes first, so that it is descriptor 3 (see [statusFD]).
 	cmd.ExtraFiles = []*os.File{statusW}
+	if h.held != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, h.held)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := killGroup(cmd.Process.Pid)

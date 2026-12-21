@@ -289,9 +289,7 @@ func TestAdapterTurn_HeldLock(t *testing.T) {
 			}
 			holders := lockHolders(t, lockPath)
 			t.Logf("processes of the turn:\n%s", describeTurn(t, holders))
-			if err := held.Close(); err != nil {
-				t.Fatal(err)
-			}
+			letGo(t, held)
 			contender := openLock(t, lockPath)
 			if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
 				t.Errorf("flock while the CLI runs: err = %v, want EWOULDBLOCK", err)
@@ -322,6 +320,22 @@ func unblockWriteOpen(t *testing.T, path string) {
 	}
 	if err := f.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+// letGo drops this process's hold on f, as sluice's death would, without
+// closing f: the executor may still be reading it.
+func letGo(t *testing.T, f *os.File) {
+	t.Helper()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Dup2(int(null.Fd()), int(f.Fd())); err != nil {
+		t.Fatal(err)
+	}
+	if err := null.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
