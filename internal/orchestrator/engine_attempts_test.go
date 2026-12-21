@@ -17,17 +17,28 @@ import (
 // engine must treat any verify error as infrastructure, whatever wraps it.
 var errCheckNotRun = errors.New("verify command did not run")
 
+// wrapperExited71 is what the floor records for a check whose sandbox wrapper
+// exited 71 before the command itself started.
+var wrapperExited71 = orchestrator.VerifyResult{Commands: []orchestrator.CommandResult{{
+	Argv: []string{"go", "test", "./..."}, ExitCode: -1,
+	Execution: &orchestrator.Execution{
+		Mode: "confined", Backend: "sandbox-exec", Outcome: orchestrator.ExecSetupFailed,
+		Reason: "sandbox wrapper sandbox-exec exited (exit status 71) before starting the command",
+	},
+}}}
+
 // attemptOutcome is the part of a stopped run these tests pin.
 type attemptOutcome struct {
-	Status      orchestrator.RunStatus
-	LastStage   orchestrator.RunStatus
-	HaltKind    orchestrator.HaltKind
-	HaltReason  string
-	Attempt     int
-	HeadSHA     string
-	WriterCalls int
-	VerifyCalls int
-	ReviewCalls int
+	Status       orchestrator.RunStatus
+	LastStage    orchestrator.RunStatus
+	HaltKind     orchestrator.HaltKind
+	HaltCategory orchestrator.HaltCategory
+	HaltReason   string
+	Attempt      int
+	HeadSHA      string
+	WriterCalls  int
+	VerifyCalls  int
+	ReviewCalls  int
 }
 
 func runAttempts(t *testing.T, ws *stubWorkspace, verifier *stubVerifier, agents *stubAgents) attemptOutcome {
@@ -39,7 +50,7 @@ func runAttempts(t *testing.T, ws *stubWorkspace, verifier *stubVerifier, agents
 		t.Fatalf("StartNew() unexpected err: %v", err)
 	}
 	return attemptOutcome{
-		Status: got.Status, LastStage: got.LastStage, HaltKind: got.HaltKind, HaltReason: got.HaltReason,
+		Status: got.Status, LastStage: got.LastStage, HaltKind: got.HaltKind, HaltCategory: got.HaltCategory, HaltReason: got.HaltReason,
 		Attempt: got.Attempt, HeadSHA: got.HeadSHA,
 		WriterCalls: agents.writerCalls, VerifyCalls: len(verifier.specs), ReviewCalls: agents.reviewCalls,
 	}
@@ -60,20 +71,25 @@ func TestEngineVerifyAttribution(t *testing.T) {
 		verifier *stubVerifier
 		want     attemptOutcome
 	}{
-		"StartNew when the verify check never ran halts as infra at verifying without spending an attempt": {
-			verifier: &stubVerifier{errs: []error{fmt.Errorf("sandbox wrapper exited (exit status 71) before starting the command: %w", errCheckNotRun)}},
+		"StartNew when the verify check never ran halts as infra not_started at verifying without spending an attempt": {
+			verifier: &stubVerifier{
+				results: []orchestrator.VerifyResult{wrapperExited71},
+				errs:    []error{fmt.Errorf("sandbox wrapper exited (exit status 71) before starting the command: %w", errCheckNotRun)},
+			},
 			want: attemptOutcome{
 				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusVerifying, HaltKind: orchestrator.HaltInfra,
-				HaltReason: "sandbox wrapper exited (exit status 71) before starting the command: verify command did not run",
-				Attempt:    1, HeadSHA: "commit-1", WriterCalls: 1, VerifyCalls: 1, ReviewCalls: 0,
+				HaltCategory: orchestrator.HaltNotStarted,
+				HaltReason:   "sandbox wrapper exited (exit status 71) before starting the command: verify command did not run",
+				Attempt:      1, HeadSHA: "commit-1", WriterCalls: 1, VerifyCalls: 1, ReviewCalls: 0,
 			},
 		},
 		"StartNew when a check ran and exited 71 repairs, then halts as code at max_attempts": {
 			verifier: &stubVerifier{results: []orchestrator.VerifyResult{red(71), red(71)}},
 			want: attemptOutcome{
 				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusVerifying, HaltKind: orchestrator.HaltCode,
-				HaltReason: "verification floor failed after max_attempts",
-				Attempt:    2, HeadSHA: "commit-2", WriterCalls: 2, VerifyCalls: 2, ReviewCalls: 0,
+				HaltCategory: orchestrator.HaltBudget,
+				HaltReason:   "verification floor failed after max_attempts",
+				Attempt:      2, HeadSHA: "commit-2", WriterCalls: 2, VerifyCalls: 2, ReviewCalls: 0,
 			},
 		},
 		"StartNew when a check ran and exited 71 once repairs and reaches review": {
@@ -118,8 +134,9 @@ func TestEngineWriterAttempts(t *testing.T) {
 			verifier: &stubVerifier{results: []orchestrator.VerifyResult{red(1)}},
 			want: attemptOutcome{
 				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusWriting, HaltKind: orchestrator.HaltCode,
-				HaltReason: "writer timed out after max_attempts",
-				Attempt:    2, HeadSHA: "base-sha", WriterCalls: 2,
+				HaltCategory: orchestrator.HaltBudget,
+				HaltReason:   "writer timed out after max_attempts",
+				Attempt:      2, HeadSHA: "base-sha", WriterCalls: 2,
 			},
 		},
 		"StartNew when a repair attempt changes nothing halts as code without verifying again": {
@@ -128,18 +145,37 @@ func TestEngineWriterAttempts(t *testing.T) {
 			verifier: &stubVerifier{results: []orchestrator.VerifyResult{red(1)}},
 			want: attemptOutcome{
 				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusWriting, HaltKind: orchestrator.HaltCode,
-				HaltReason: "writer produced no changes",
-				Attempt:    2, HeadSHA: "commit-1", WriterCalls: 2, VerifyCalls: 1,
+				HaltCategory: orchestrator.HaltNoChange,
+				HaltReason:   "writer produced no changes",
+				Attempt:      2, HeadSHA: "commit-1", WriterCalls: 2, VerifyCalls: 1,
 			},
 		},
-		"StartNew when the writer fails to start halts as infra without spending an attempt": {
-			ws:       &stubWorkspace{},
-			agents:   &stubAgents{writerErrs: []error{errors.New("claude turn: executable \"claude\" not found")}},
+		"StartNew when the writer fails to start halts as infra not_started without spending an attempt": {
+			ws: &stubWorkspace{},
+			agents: &stubAgents{
+				writerErrs: []error{errors.New(`claude turn: executable "claude" not found in the execution environment: agent turn did not start`)},
+				writerExecs: []*orchestrator.Execution{{
+					Mode: "confined", Backend: "sandbox-exec", Outcome: orchestrator.ExecStartFailed,
+					Reason: `executable "claude" not found in the execution environment`,
+				}},
+			},
 			verifier: &stubVerifier{results: []orchestrator.VerifyResult{red(1)}},
 			want: attemptOutcome{
 				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusWriting, HaltKind: orchestrator.HaltInfra,
-				HaltReason: `claude turn: executable "claude" not found`,
-				Attempt:    1, HeadSHA: "base-sha", WriterCalls: 1,
+				HaltCategory: orchestrator.HaltNotStarted,
+				HaltReason:   `claude turn: executable "claude" not found in the execution environment: agent turn did not start`,
+				Attempt:      1, HeadSHA: "base-sha", WriterCalls: 1,
+			},
+		},
+		"StartNew when the writer fails before launching any process halts as an infra prerequisite without spending an attempt": {
+			ws:       &stubWorkspace{},
+			agents:   &stubAgents{writerErrs: []error{errors.New(`claude turn: executable "claude" not found`)}},
+			verifier: &stubVerifier{results: []orchestrator.VerifyResult{red(1)}},
+			want: attemptOutcome{
+				Status: orchestrator.StatusHalted, LastStage: orchestrator.StatusWriting, HaltKind: orchestrator.HaltInfra,
+				HaltCategory: orchestrator.HaltPrerequisite,
+				HaltReason:   `claude turn: executable "claude" not found`,
+				Attempt:      1, HeadSHA: "base-sha", WriterCalls: 1,
 			},
 		},
 	}

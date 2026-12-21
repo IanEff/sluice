@@ -391,8 +391,10 @@ func (v *stubVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec)
 type stubAgents struct {
 	reviewOutputs []string
 	reviewCalls   int
-	// writerErrs, indexed by writer call, are returned when non-nil.
-	writerErrs []error
+	// writerErrs, indexed by writer call, are returned when non-nil, along
+	// with the writerExecs entry at the same index (nil when absent).
+	writerErrs  []error
+	writerExecs []*orchestrator.Execution
 	// writerOutputs, indexed by writer call, replace the default success.
 	writerOutputs []orchestrator.TurnOutput
 	writerCalls   int
@@ -409,7 +411,11 @@ func (a *stubAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) (orch
 		i := a.writerCalls
 		a.writerCalls++
 		if i < len(a.writerErrs) && a.writerErrs[i] != nil {
-			return orchestrator.TurnOutput{}, a.writerErrs[i]
+			var out orchestrator.TurnOutput
+			if i < len(a.writerExecs) {
+				out.Execution = a.writerExecs[i]
+			}
+			return out, a.writerErrs[i]
 		}
 		if i < len(a.writerOutputs) {
 			return a.writerOutputs[i], nil
