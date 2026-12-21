@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -47,9 +48,10 @@ func knownSecrets(env []string, extra func() []string) []string {
 // fixed set of secrets blanked. A secret split across writes is still blanked
 // whole: a tail that could be the start of a secret, at most the longest
 // secret's length minus one byte, is held back until more output shows
-// whether it is one, or until [liveRedactor.Flush]. Its Write never fails,
-// so the stream it copies is never cut short; after the first failed write to
-// w it drops everything.
+// whether it is one, or until [liveRedactor.Flush]. Once limit bytes of
+// redacted output have reached w, it writes one marker line saying the copy
+// stopped and drops the rest. Its Write never fails, so the stream it copies
+// is never cut short; after the first failed write to w it drops everything.
 type liveRedactor struct {
 	mu sync.Mutex // guards every field below
 	w  io.Writer
@@ -57,16 +59,21 @@ type liveRedactor struct {
 	secrets [][]byte
 	// pending is output not yet written to w: the held-back tail.
 	pending []byte
-	failed  bool
+	// limit is the most redacted output written to w, in bytes, not counting
+	// the marker; written counts what has been.
+	limit, written int
+	// stopped is set after a failed write to w or once limit is reached.
+	stopped bool
 }
 
-// newLiveRedactor returns a [liveRedactor] writing to w with secrets, which
-// must be longest first, blanked; it returns nil when w is nil.
-func newLiveRedactor(w io.Writer, secrets []string) *liveRedactor {
+// newLiveRedactor returns a [liveRedactor] writing at most limit bytes to w
+// with secrets, which must be longest first, blanked; it returns nil when w is
+// nil.
+func newLiveRedactor(w io.Writer, secrets []string, limit int) *liveRedactor {
 	if w == nil {
 		return nil
 	}
-	l := &liveRedactor{w: w}
+	l := &liveRedactor{w: w, limit: limit}
 	for _, s := range secrets {
 		if s != "" {
 			l.secrets = append(l.secrets, []byte(s))
@@ -80,7 +87,7 @@ func newLiveRedactor(w io.Writer, secrets []string) *liveRedactor {
 func (l *liveRedactor) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.failed {
+	if !l.stopped {
 		l.pending = append(l.pending, p...)
 		l.emit(false)
 	}
@@ -95,7 +102,7 @@ func (l *liveRedactor) Flush() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.failed {
+	if !l.stopped {
 		l.emit(true)
 	}
 }
@@ -125,11 +132,20 @@ scan:
 		i++
 	}
 	l.pending = append(l.pending[:0], l.pending[i:]...)
+	if room := l.limit - l.written; len(out) > room {
+		out = fmt.Appendf(out[:room], "\n[sluice: live copy stopped at %d bytes; the transcript is saved when the turn ends]\n", l.limit)
+		l.stopped = true
+		l.pending = nil
+	}
 	if len(out) == 0 {
 		return
 	}
-	if _, err := l.w.Write(out); err != nil {
-		l.failed = true
+	n, err := l.w.Write(out)
+	if !l.stopped {
+		l.written += n
+	}
+	if err != nil {
+		l.stopped = true
 		l.pending = nil
 	}
 }

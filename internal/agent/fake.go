@@ -107,7 +107,8 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraS
 	}
 	stdout, stderr := executor.NewCapture(0), executor.NewCapture(0)
 	before := knownSecrets(req.Env, extraSecrets)
-	liveOut, liveErr := newLiveRedactor(spec.LiveStdout, before), newLiveRedactor(spec.LiveStderr, before)
+	liveOut := newLiveRedactor(spec.LiveStdout, before, executor.DefaultCaptureBytes)
+	liveErr := newLiveRedactor(spec.LiveStderr, before, executor.DefaultCaptureBytes)
 	req.Stdout, req.Stderr = tee(stdout, liveOut), tee(stderr, liveErr)
 
 	out := x.Run(ctx, req)

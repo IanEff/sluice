@@ -50,9 +50,11 @@ type TurnSpec struct {
 	// blanked; a token the CLI refreshes during the turn is known only once
 	// it ends, so only [TurnOutput] blanks it. Output that could be the start
 	// of such a credential is held back until more output shows it is not, or
-	// until the turn ends. A write error stops the copy to that writer and
-	// never fails the turn. The adapter writes to them only during Invoke and
-	// never closes them; nil means no copy.
+	// until the turn ends. Each copy stops after the same number of bytes the
+	// adapter keeps of a stream in memory, with one marker line saying so. A
+	// write error stops the copy to that writer and never fails the turn. The
+	// adapter writes to them only during Invoke and never closes them; nil
+	// means no copy.
 	LiveStdout io.Writer
 	LiveStderr io.Writer
 }
