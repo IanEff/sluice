@@ -338,7 +338,7 @@ Three ways to build option 1 so it could grow into option 2 were weighed next: a
 ## 18. Open questions
 
 - **What detection and false-positive rates justify recommending a reviewer configuration?** The fixture and scoring approach is settled (§9); thresholds and sample sizes are not.
-- **`agy` login (adapter refused in this version).** An API key works today. The alternative, letting `agy` turns reach the keychain, would expose every vendor's stored token to that turn.
+- **`agy` login (adapter refused in this version).** No login is known to work under the sandbox: an API key alone ends in `authentication required` ([vendor-behaviour.md](vendor-behaviour.md)), and letting `agy` turns reach the keychain would expose every vendor's stored token to that turn.
 - **`codex` version floor.** The models available to the account used for the canary need `codex` 0.178.0 or newer; older installs fail before the sandbox matters. Nothing in `sluice` checks the version.
-- **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified.
+- **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified, and needs an answer before `agy` is accepted again.
 - **Linux.** The `bwrap` path has kernel-sandbox tests on CI and no live vendor run.
