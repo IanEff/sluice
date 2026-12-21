@@ -221,8 +221,10 @@ func cmdResume(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "sluice resume: %v\n", err)
 		return 2
 	}
-	// Holding the lock proves no live sluice or agent process works on the run,
-	// so a run still in a working stage belongs to a sluice that died.
+	// Holding the lock proves that no sluice, and no agent process that kept the
+	// lock, is left, so a run still in a working stage belongs to a sluice that
+	// died. A command that did not inherit it, such as an agent's shell tool,
+	// may still be running.
 	prepare := eng.PrepareResume
 	if !r.Status.IsTerminalForRun() {
 		prepare = eng.RecoverInterrupted

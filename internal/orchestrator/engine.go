@@ -725,8 +725,9 @@ func (e *Engine) PrepareResume(r *Run) error {
 // RecoverInterrupted prepares a run that is still in a working stage
 // ([StatusQueued], [StatusWriting], [StatusVerifying] or [StatusReviewing])
 // because the sluice process that owned it died. The caller must first have
-// established, for example by taking the run's lock, that no process still
-// works on it. The stage repeats from its checkpoint, and the interruption is
+// established that neither that process nor its agent still works on it. Taking
+// the run's lock does so, except for a command that did not inherit the lock,
+// such as an agent's shell tool or a verify command. The stage repeats from its checkpoint, and the interruption is
 // recorded in [Run.PriorHalts] because a paid turn the dead process started may
 // have left no trace. A review is the exception: whether it completed is
 // unknown, so the run halts as [HaltInterrupted] and only a later
