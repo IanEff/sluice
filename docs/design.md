@@ -74,7 +74,7 @@ stateDiagram-v2
 | `baselining` | The verify commands run on the unmodified base; the result is the run's baseline | No |
 | `writing` | Writer CLI runs under `WriterMask`, then mask check and checkpoint commit | No |
 | `verifying` | `Config.Verify` commands run in order, no shell, each in its own process group | No |
-| `reviewing` | Second vendor's CLI runs in a fresh context under `ReviewerMask` (read-only) | No |
+| `reviewing` | Second vendor's CLI runs in a fresh process under `ReviewerMask` (read-only) | No |
 | `needs_human` | Floor green and review approved with zero kept blocking findings. Holds one backpressure slot | Yes, exit `0` |
 | `halted` | Retry budget spent, mask violation, or subprocess failure. `HaltKind` is `code` (exit `1`) or `infra` (exit `2`); `LastStage` says where `resume` restarts an `infra` halt | Yes |
 | `landed` | Operator accepted it; slot freed, worktree removed, branch kept to merge | Historical |
@@ -151,7 +151,9 @@ Leaf packages (`config`, `store`, `workspace`, `verify`, `agent`) import `intern
 
 ### Review is repo-aware
 
-The reviewer runs in the worktree under `ReviewerMask` in a fresh context. The prompt requests inspection of `git diff <BaseSHA>..HEAD`, whole files, callers, callees, sibling interfaces and steering docs. A request is not evidence of coverage. The expected reply is strict JSON:
+The reviewer runs in the worktree under `ReviewerMask`, in a fresh process each time. The prompt requests inspection of `git diff <BaseSHA>..HEAD`, whole files, callers, callees, sibling interfaces and steering docs. It asks every review to report all blocking problems at once and not to block on a wording or style preference. A request is not evidence of coverage.
+
+On a repair round the prompt also lists the findings that reviews of earlier attempts kept, so the reviewer is not starting blind. They are a reference, not a transcript: it is asked to check the blocking ones first and then review the whole diff as before. Dropped findings are left out, and so is any review of the current attempt, so a review repeated after a halt is shown the same list. Finding text is model output quoting files the writer wrote, so it goes in as delimited data, one JSON object per line; that stops it from closing the block, not from persuading a model that reads it. The expected reply is strict JSON:
 
 ```json
 {"verdict":"approve|revise","access":"sufficient|insufficient","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}

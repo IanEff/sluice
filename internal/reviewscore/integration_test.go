@@ -95,7 +95,7 @@ func TestLiveReviewQuality(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					prompt := orchestrator.BuildReviewerPrompt(orchestrator.Task{ID: fx.ID, Goal: fx.Goal}, baseSHA, headSHA, docs)
+					prompt := orchestrator.BuildReviewerPrompt(orchestrator.Task{ID: fx.ID, Goal: fx.Goal}, baseSHA, headSHA, docs, nil)
 
 					out, runErr := (&agent.LiveCLI{Exec: host}).Invoke(t.Context(), orchestrator.TurnSpec{
 						Role: orchestrator.RoleReviewer, Pin: pin, WorktreeDir: wt, Attempt: 1,
