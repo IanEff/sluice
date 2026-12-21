@@ -45,7 +45,7 @@ func runAttempts(t *testing.T, ws *stubWorkspace, verifier *stubVerifier, agents
 	}
 }
 
-const approve = `{"verdict":"approve","findings":[],"not_checked":[]}`
+const approve = `{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}`
 
 func red(code int) orchestrator.VerifyResult {
 	return orchestrator.VerifyResult{Commands: []orchestrator.CommandResult{{Argv: []string{"go", "test", "./..."}, ExitCode: code}}}

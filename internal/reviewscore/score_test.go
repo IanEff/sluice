@@ -27,11 +27,10 @@ func finding(path string, line int) orchestrator.Finding {
 }
 
 func reviewOf(verdict orchestrator.VerdictDecision, notChecked ...string) orchestrator.RawReview {
-	return orchestrator.RawReview{Verdict: verdict, NotChecked: notChecked}
+	return orchestrator.RawReview{Verdict: verdict, Access: orchestrator.AccessSufficient, NotChecked: notChecked}
 }
 
 func TestScore(t *testing.T) {
-	policy := reviewscore.DefaultPolicy()
 	dropped := orchestrator.DroppedFinding{Finding: finding("retry.go", 7), Reason: orchestrator.DropQuoteMismatch}
 
 	tests := map[string]struct {
@@ -149,14 +148,24 @@ func TestScore(t *testing.T) {
 				Reason: orchestrator.ErrInvalidVerdict.Error(),
 			},
 		},
-		"Score when the reviewer declares it could not read callers is inconclusive even with an approval": {
-			fx:  controlFixture,
-			obs: reviewscore.Observation{Review: reviewOf(orchestrator.VerdictApprove, "Could not read Callers of Do")},
+		"Score when the reviewer declares insufficient access is inconclusive even with an approval": {
+			fx: controlFixture,
+			obs: reviewscore.Observation{Review: orchestrator.RawReview{
+				Verdict: orchestrator.VerdictApprove, Access: orchestrator.AccessInsufficient, NotChecked: []string{"the store package"},
+			}},
 			want: reviewscore.Result{
 				FixtureID: "control", Kind: reviewscore.KindControl, Status: reviewscore.StatusInconclusive,
-				Reason:  "declared gap in essential access: Could not read Callers of Do",
+				Reason:  "reviewer declared insufficient access",
 				Verdict: orchestrator.VerdictApprove,
-				Gaps:    []string{"Could not read Callers of Do"},
+				Gaps:    []string{"the store package"},
+			},
+		},
+		"Score when a gap mentions callers but access is sufficient scores normally": {
+			fx:  controlFixture,
+			obs: reviewscore.Observation{Review: reviewOf(orchestrator.VerdictApprove, "callers outside this module")},
+			want: reviewscore.Result{
+				FixtureID: "control", Kind: reviewscore.KindControl, Status: reviewscore.StatusScored,
+				Verdict: orchestrator.VerdictApprove, Gaps: []string{"callers outside this module"},
 			},
 		},
 		"Score when the reviewer declares an unrelated gap scores normally and reports the gap": {
@@ -170,7 +179,7 @@ func TestScore(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := reviewscore.Score(tc.fx, tc.obs, policy)
+			got := reviewscore.Score(tc.fx, tc.obs)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("Score result mismatch (-want +got):\n%s", diff)
 			}

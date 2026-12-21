@@ -96,7 +96,7 @@ func initReuseRepo(t *testing.T, maxNeedsHuman int) (repoDir string, task func(i
 set -eu
 prompt="$(cat)"
 if [ "$SLUICE_ROLE" = "reviewer" ]; then
-  printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+  printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 elif [ "$SLUICE_ATTEMPT" = "1" ] && printf '%s' "$prompt" | grep -q "first goal"; then
   printf 'wrong\n' > answer.txt
 else
