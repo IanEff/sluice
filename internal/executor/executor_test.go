@@ -78,14 +78,13 @@ func fakeWrapper(t *testing.T, body string) *sandbox.Sandbox {
 // standing in for a backend whose setup succeeds.
 const passThrough = `while [ "$1" != "--" ]; do shift; done; shift; exec "$@"` + "\n"
 
-func TestHostMode(t *testing.T) {
+func TestHostMode_Success(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
 		sb      *sandbox.Sandbox
 		require bool
 		want    executor.Mode
-		wantErr error
 	}{
 		"Mode with a sandbox available returns Confined": {
 			sb: sandbox.New(sandbox.BackendSeatbelt, "/bin/sh"), require: true, want: executor.Confined,
@@ -93,19 +92,37 @@ func TestHostMode(t *testing.T) {
 		"Mode without a sandbox and not required returns Unconfined": {
 			sb: sandbox.New(sandbox.BackendNone, ""), want: executor.Unconfined,
 		},
-		"Mode without a sandbox when required fails with ErrSandboxRequired": {
-			sb: nil, require: true, wantErr: executor.ErrSandboxRequired,
-		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			got, err := newHost(t, tc.sb).Mode(tc.require)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Mode() err = %v, want %v", err, tc.wantErr)
+			if err != nil {
+				t.Fatalf("Mode() unexpected err: %v", err)
 			}
 			if got != tc.want {
 				t.Errorf("Mode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHostMode_Error(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]*sandbox.Sandbox{
+		"Mode with no sandbox when required fails with ErrSandboxRequired":             nil,
+		"Mode with an unavailable sandbox when required fails with ErrSandboxRequired": sandbox.New(sandbox.BackendNone, ""),
+	}
+	for name, sb := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := newHost(t, sb).Mode(true)
+			if !errors.Is(err, executor.ErrSandboxRequired) {
+				t.Fatalf("Mode() err = %v, want ErrSandboxRequired", err)
+			}
+			if got != "" {
+				t.Errorf("Mode() = %q, want no mode alongside the error", got)
 			}
 		})
 	}
