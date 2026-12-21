@@ -596,7 +596,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	}
 
 	mask := ReviewerMask()
-	prompt := BuildReviewerPrompt(r.Task, r.BaseSHA, r.HeadSHA, docs)
+	prompt := BuildReviewerPrompt(r.Task, r.BaseSHA, r.HeadSHA, docs, earlierFindings(r))
 
 	out, invokeErr := e.Agents.Invoke(ctx, TurnSpec{
 		Role:                 RoleReviewer,
@@ -678,6 +678,19 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		return nil
 	}
 	return spendAttempt(r, StatusReviewing, "reviewer vetoed after max_attempts")
+}
+
+// earlierFindings returns the findings kept by reviews of attempts before the
+// current one, oldest first. A review of the current attempt is left out, so a
+// review repeated after a halt is asked the same thing.
+func earlierFindings(r *Run) []Finding {
+	var earlier []Finding
+	for _, att := range r.Attempts {
+		if att.Number < r.Attempt && att.Review != nil {
+			earlier = append(earlier, att.Review.Kept...)
+		}
+	}
+	return earlier
 }
 
 // PrepareResume resets a halted [Run] back to the stage where it stopped so
