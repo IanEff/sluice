@@ -34,9 +34,10 @@ const (
 // hookEvents is every hook event githooks(5) documents. Every git command Git
 // runs passes hook.<event>.enabled=false for each, which per git-hook(1) stops
 // hooks defined in config with hook.<name>.command and the hooks directory
-// alike from firing for that event. Git before 2.55 ignores the key;
-// core.hooksPath=/dev/null covers the hooks directory there, and git 2.54, the
-// one release with config hooks and no per-event switch, still runs them.
+// alike from firing for that event. git-hook(1) documents that key from git
+// 2.55; the git 2.54 page documents config hooks without it. Older git ignores
+// the key, core.hooksPath=/dev/null covers the hooks directory there, and on
+// git 2.54 config hooks still run.
 var hookEvents = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch",
 	"pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",

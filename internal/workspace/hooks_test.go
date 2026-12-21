@@ -100,10 +100,13 @@ func TestGitConfigHooks_Success(t *testing.T) {
 		for _, event := range githooksEvents {
 			gitRun(t, repoDir, "config", "--add", "hook.sluice-test.event", event)
 		}
-		// Git before 2.54 has no config hooks and cannot find this one; on
-		// such a git there is nothing for sluice to suppress.
-		if out, err := exec.Command("git", "-C", repoDir, "hook", "run", "post-commit").CombinedOutput(); err != nil {
-			if strings.Contains(string(out), "cannot find a hook named") {
+		// Git before 2.54 has no config hooks and cannot find this one, and git
+		// before 2.36 has no git hook at all; on such a git there is nothing for
+		// sluice to suppress. The C locale keeps the messages matched in English.
+		probe := exec.Command("git", "-C", repoDir, "hook", "run", "post-commit")
+		probe.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+		if out, err := probe.CombinedOutput(); err != nil {
+			if strings.Contains(string(out), "cannot find a hook named") || strings.Contains(string(out), "'hook' is not a git command") {
 				t.Skipf("this git does not support hook.<name>.command config hooks: %s", strings.TrimSpace(string(out)))
 			}
 			t.Fatalf("git hook run post-commit: %v\n%s", err, out)
