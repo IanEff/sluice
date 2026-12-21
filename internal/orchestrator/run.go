@@ -38,7 +38,9 @@ type HaltCategory string
 
 const (
 	HaltWorkspace    HaltCategory = "workspace"       // a git or worktree operation failed
-	HaltPrerequisite HaltCategory = "prerequisite"    // no process was started: a missing login or sandbox, invalid config, or a failure preparing the environment
+	HaltPrerequisite HaltCategory = "prerequisite"    // no process was started: a missing login, executable or sandbox, or invalid config
+	HaltSetup        HaltCategory = "setup"           // no process was started: sluice could not prepare its environment
+	HaltRefused      HaltCategory = "edit_refused"    // the writer changed nothing and its CLI refused at least one of its edits
 	HaltNotStarted   HaltCategory = "not_started"     // a process was attempted but the command itself never ran
 	HaltAgentFailed  HaltCategory = "agent_failed"    // an agent CLI ran and exited non-zero or was killed
 	HaltBadVerdict   HaltCategory = "invalid_verdict" // the reviewer's output was not a usable verdict

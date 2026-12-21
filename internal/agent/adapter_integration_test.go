@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/ianeff/sluice/internal/agent"
 	"github.com/ianeff/sluice/internal/executor"
 	"github.com/ianeff/sluice/internal/orchestrator"
@@ -39,6 +40,10 @@ func TestAdapterTurn(t *testing.T) {
 		// wantRefused says whether the CLI must report the last tool call as
 		// failed.
 		wantRefused bool
+		// wantDenied names the worktree files whose Write
+		// [orchestrator.TurnOutput.Refused] must list; nil requires an empty
+		// list.
+		wantDenied []string
 	}{
 		"Invoke when a confined claude writer uses Write creates the file": {
 			vendor: "claude", role: orchestrator.RoleWriter, confined: true,
@@ -48,6 +53,16 @@ func TestAdapterTurn(t *testing.T) {
 			vendor: "claude", role: orchestrator.RoleWriter, confined: true,
 			script: []step{{shell: "echo hi > written.txt"}}, wantWritten: true,
 		},
+		"Invoke when a confined claude writer writes .mcp.json reports the refused edit": {
+			vendor: "claude", role: orchestrator.RoleWriter, confined: true,
+			script: []step{{write: ".mcp.json"}}, wantRefused: true,
+			wantDenied: []string{".mcp.json"},
+		},
+		"Invoke when an unconfined claude writer writes under .claude reports the refused edit": {
+			vendor: "claude", role: orchestrator.RoleWriter,
+			script: []step{{write: ".claude/settings.json"}}, wantRefused: true,
+			wantDenied: []string{".claude/settings.json"},
+		},
 		"Invoke when a confined claude writer touches .git reports the refusal": {
 			vendor: "claude", role: orchestrator.RoleWriter, confined: true,
 			script: []step{{shell: "echo moved > .git"}}, wantRefused: true,
@@ -55,6 +70,7 @@ func TestAdapterTurn(t *testing.T) {
 		"Invoke when a confined claude reviewer uses Write is refused": {
 			vendor: "claude", role: orchestrator.RoleReviewer, confined: true,
 			script: []step{{write: "written.txt"}}, wantRefused: true,
+			wantDenied: []string{"written.txt"},
 		},
 		"Invoke when a confined claude reviewer uses Bash is refused": {
 			vendor: "claude", role: orchestrator.RoleReviewer, confined: true,
@@ -67,6 +83,7 @@ func TestAdapterTurn(t *testing.T) {
 		"Invoke when an unconfined claude reviewer uses Write is refused": {
 			vendor: "claude", role: orchestrator.RoleReviewer,
 			script: []step{{write: "written.txt"}}, wantRefused: true,
+			wantDenied: []string{"written.txt"},
 		},
 		"Invoke when a confined codex writer runs a command creates the file": {
 			vendor: "codex", role: orchestrator.RoleWriter, confined: true,
@@ -117,6 +134,13 @@ func TestAdapterTurn(t *testing.T) {
 			}
 			if string(after) != string(before) {
 				t.Errorf(".git was rewritten to %q", after)
+			}
+			var denied []string
+			for _, file := range tc.wantDenied {
+				denied = append(denied, "Write "+filepath.Join(h.worktree, file))
+			}
+			if diff := cmp.Diff(denied, out.Refused); diff != "" {
+				t.Errorf("Refused mismatch (-want +got):\n%s", diff)
 			}
 			results, refused := api.toolResults()
 			if len(refused) == 0 {
