@@ -32,7 +32,7 @@ func (p AgentPin) Validate(role string) error {
 	switch vendor {
 	case "claude", "codex", "fake":
 	case "agy":
-		return fmt.Errorf("%s vendor %q is not supported in this version; use claude or codex: %w: %w",
+		return fmt.Errorf("%s vendor %q is not supported in this version; supported vendors are claude, codex and fake: %w: %w",
 			role, p.Vendor, ErrVendorUnsupported, ErrInvalidConfig)
 	default:
 		return fmt.Errorf("%s vendor %q: %w", role, p.Vendor, ErrInvalidConfig)

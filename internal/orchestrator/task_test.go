@@ -141,7 +141,7 @@ func TestAgentPinValidate_AgyMessage(t *testing.T) {
 	if err == nil {
 		t.Fatal("Validate(agy) = nil, want error")
 	}
-	for _, want := range []string{"reviewer", "agy", "not supported in this version", "claude", "codex"} {
+	for _, want := range []string{"reviewer", "agy", "not supported in this version", "claude", "codex", "fake"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate(agy) = %q, want it to contain %q", err, want)
 		}
