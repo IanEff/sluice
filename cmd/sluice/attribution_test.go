@@ -143,6 +143,10 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
 fi
 printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `)
+		// turn_timeout_sec also bounds the verify floor and the reviewer. Both
+		// finish well inside it here, and the checks below pin that attempt 2's
+		// floor and review ran to completion, so only the writer can account
+		// for the deadline recorded on attempt 1.
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
 turn_timeout_sec  = 1
@@ -166,6 +170,33 @@ binary = %q
 		}
 		if !strings.Contains(out, "writer timed out -> retrying writer") {
 			t.Errorf("progress output does not report the timeout:\n%s", out)
+		}
+
+		r, err := store.New(filepath.Join(repoDir, ".git", "sluice", "runs")).Load(t.Context(), "slow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Attempts) != 2 {
+			t.Fatalf("run has %d attempts, want 2: the timed-out one and its retry", len(r.Attempts))
+		}
+		first, second := r.Attempts[0], r.Attempts[1]
+		if !first.WriterTimedOut || first.CommitSHA != "" {
+			t.Errorf("Attempts[0] WriterTimedOut = %v, CommitSHA = %q, want a timed-out writer with no checkpoint", first.WriterTimedOut, first.CommitSHA)
+		}
+		if first.Writer == nil || first.Writer.Execution == nil {
+			t.Fatalf("Attempts[0].Writer = %+v, want the killed writer's execution", first.Writer)
+		}
+		if x := first.Writer.Execution; !x.Started || x.Outcome != orchestrator.ExecDeadline {
+			t.Errorf("Attempts[0] writer execution = %+v, want a started process killed at the deadline", x)
+		}
+		if first.Verify != nil || first.Reviewer != nil {
+			t.Errorf("Attempts[0] Verify = %+v, Reviewer = %+v, want neither after the writer timed out", first.Verify, first.Reviewer)
+		}
+		if second.WriterTimedOut || second.Verify == nil || !second.Verify.Green || len(second.Verify.Commands) != 1 || second.Verify.Commands[0].TimedOut {
+			t.Errorf("Attempts[1] = %+v, want a writer that finished and a green floor that did not time out", second)
+		}
+		if second.Reviewer == nil || second.Reviewer.Execution == nil || second.Reviewer.Execution.Outcome != orchestrator.ExecExited {
+			t.Errorf("Attempts[1].Reviewer = %+v, want a reviewer that exited on its own", second.Reviewer)
 		}
 	})
 }
