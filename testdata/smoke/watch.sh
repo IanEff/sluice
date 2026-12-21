@@ -1,7 +1,9 @@
 #!/bin/sh
 # Redraws once a second: `sluice status <run-id>`, the run's worktree (recent
-# commits and git status), and the processes sluice has started for it (agent
-# CLIs, the executor trampoline, the sandbox wrapper, verify commands). Read
+# commits and git status), and the processes working on the run: sluice
+# itself and what it started, such as an agent CLI and the commands it runs,
+# or a verify command. The executor trampoline and sandbox-exec hand over to
+# the command with execve, so the command shows under its own name. Read
 # only: it never starts, resumes or stops anything. Ctrl-C quits.
 #
 # Usage: testdata/smoke/watch.sh <repo> <run-id>
@@ -22,6 +24,7 @@ id="$2"
 sluice="${SMOKE_SLUICE:-sluice}"
 common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)"
 record="$common/sluice/runs/$id/run.json"
+lock="$common/sluice/runs/$id/run.lock"
 
 worktree_dir() {
 	wt=""
@@ -35,17 +38,27 @@ worktree_dir() {
 	printf '%s' "$wt"
 }
 
-# processes prints every process descended from a running `sluice run` or
-# `sluice resume`, plus any trampoline left behind by a sluice that died.
+# processes prints every process holding the run's lock file, and their
+# descendants. sluice holds it while it works on the run and every agent
+# inherits it, so this also finds an agent that outlived a killed sluice.
+# Without lsof it falls back to every running `sluice run` or `sluice resume`.
+# The ps and awk of this pipeline hold neither, so they are never listed.
 processes() {
-	ps -A -o pid= -o ppid= -o etime= -o args= | awk -v self="$$" '
+	holders="" uselock=0
+	if command -v lsof >/dev/null 2>&1; then
+		uselock=1
+		[ -f "$lock" ] && holders="$(lsof -t -- "$lock" 2>/dev/null | tr '\n' ' ')"
+	fi
+	ps -A -o pid= -o ppid= -o etime= -o args= | awk -v holders="$holders" -v uselock="$uselock" '
 		{
 			pid[NR] = $1; ppid[NR] = $2; etime[NR] = $3
 			args = $0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ +/, "", args); cmd[NR] = args
 			n = NR
 		}
 		END {
-			for (i = 1; i <= n; i++) {
+			nh = split(holders, h, " ")
+			for (j = 1; j <= nh; j++) keep[h[j]] = 1
+			for (i = 1; i <= n && !uselock; i++) {
 				split(cmd[i], argv, " ")
 				base = argv[1]; sub(/.*\//, "", base)
 				if (base == "sluice" && (argv[2] == "run" || argv[2] == "resume")) keep[pid[i]] = 1
@@ -56,8 +69,7 @@ processes() {
 					if (!(pid[i] in keep) && (ppid[i] in keep)) { keep[pid[i]] = 1; grew = 1 }
 			} while (grew)
 			for (i = 1; i <= n; i++)
-				if (pid[i] in keep || index(cmd[i], "__sluice-trampoline") > 0)
-					if (pid[i] != self) printf "%7s %11s  %s\n", pid[i], etime[i], substr(cmd[i], 1, 160)
+				if (pid[i] in keep) printf "%7s %11s  %s\n", pid[i], etime[i], substr(cmd[i], 1, 160)
 		}'
 }
 

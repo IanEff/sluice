@@ -6,7 +6,7 @@ Five throwaway rounds against real `codex` and `claude` CLIs, kept as scripts so
 |---|---|---|
 | `setup.sh [DIR]` | Empties `DIR` (default `${TMPDIR:-/tmp}/sluice-smoke`), builds every round in it, prints each round's command | never |
 | `creds-check.sh [DIR]` | Rebuilds the `creds` round and runs `sluice` against a red base, which stops before any turn | never |
-| `watch.sh <repo> <run-id>` | Redraws `sluice status`, the run's worktree and its processes once a second | never |
+| `watch.sh <repo> <run-id>` | Redraws `sluice status`, the run's worktree and the processes holding the run's lock (with their children) once a second | never |
 | `lib.sh` | Helpers the other two scripts source | never |
 
 `setup.sh` refuses a non-empty `DIR` that it did not build (it leaves a `.sluice-smoke` marker), and on a rerun removes the worktrees `sluice` registered for the old repositories before deleting them. Those worktrees live outside `DIR`, under `$XDG_STATE_HOME/sluice/worktrees/` (see the top-level README). Stop any `sluice` still running in a round before rerunning setup.
@@ -36,7 +36,7 @@ Every binary and pin comes from the environment, read by `setup.sh` and `creds-c
 | `SMOKE_CODEX_MODEL` | `gpt-6-luna` | every codex pin except the bad reviewer |
 | `SMOKE_CLAUDE_MODEL` | `claude-sonnet-5-5` | every claude pin |
 | `SMOKE_BAD_MODEL` | `gpt-0-nope` | the `badreview` reviewer |
-| `SMOKE_HOLD_SEC` | `60` | how long the `ctrlc` gate holds |
+| `SMOKE_HOLD_SEC` | `60` | how long the `ctrlc` writer is told to sleep, and how long its verify gate holds |
 | `SMOKE_SELF_SOURCE` | the repository holding `setup.sh` | what the `self` round clones |
 | `SMOKE_SELF_REF` | `HEAD` | the commit the `self` round starts from |
 
@@ -50,7 +50,7 @@ No round sets `allow_same_vendor` or `allow_unsandboxed`: every pairing crosses 
 |---|---|---|---|
 | `creds` | codex → claude, then claude → codex | `testdata/smoke/creds-check.sh $D` | no |
 | `live` | codex → claude | `sluice run -repo $D/live/repo -config $D/live/sluice.toml -task $D/live/task.toml` | yes |
-| `ctrlc` | codex → claude | `sluice run -repo $D/ctrlc/repo -config $D/ctrlc/sluice.toml -task $D/ctrlc/task.toml`, Ctrl-C, then `sluice resume fix-add -repo $D/ctrlc/repo` | yes, both |
+| `ctrlc` | codex → claude | `sluice run -repo $D/ctrlc/repo -config $D/ctrlc/sluice.toml -task $D/ctrlc/task.toml`, Ctrl-C during the writer's `sleep`, then `sluice resume fix-add -repo $D/ctrlc/repo` | yes, both |
 | `badreview` | claude → codex (`gpt-0-nope`) | `sluice run -repo $D/badreview/repo -config $D/badreview/sluice.toml -task $D/badreview/task.toml` | yes |
 | `badreview`, fixed | claude → codex | `sluice run -repo $D/badreview/repo -config $D/badreview/sluice-fixed.toml -task $D/badreview/task-rerun.toml` | yes |
 | `self` | codex → claude | `sluice run -repo $D/self/repo -config $D/self/sluice.toml -task $D/self/task.toml` | yes, and the longest |
@@ -71,15 +71,20 @@ What working looks like: `run` prints `attempt 2/2 (verify failed -> retrying wr
 
 ### ctrlc: interrupt, then resume
 
-The first live attempt at this round finished in 17 seconds, too fast to interrupt by hand. So the interrupt is aimed at verifying, the one stage whose length `sluice` controls. The second verify command is a gate:
+The first live attempt at this round finished in 17 seconds, too fast to interrupt by hand, so the round opens two windows of `SMOKE_HOLD_SEC` seconds each.
 
-```sh
-go test ./... >/dev/null 2>&1 || exit 0; echo tests pass, holding 60 seconds for the interrupt; sleep 60
-```
+| Window | How it is held | Depends on | Ctrl-C there gives |
+|---|---|---|---|
+| Writer turn (the one to aim for) | The goal tells the writer to run `sleep 60` in its shell before it edits anything | the model doing as told, and its shell tool letting the command run that long | `canceled` at `writing` |
+| Verify (the fallback) | A second verify command, `go test ./... >/dev/null 2>&1 \|\| exit 0; echo tests pass, holding 60 seconds for the interrupt; sleep 60` | only the writer fixing `Add` | `canceled` at `verifying` |
 
-The base is red, so the baseline goes straight through it. Once the writer's fix makes the tests pass, attempt 1 sits in `verifying` for `SMOKE_HOLD_SEC` seconds with a `sleep` visible in `watch.sh`. Telling the writer to run a long command before editing would interrupt a paid turn instead, which is the more interesting case, but it depends on the model doing as told. This version depends only on the writer fixing `Add`, which is the task.
+The gate passes straight through on the red base at the baseline, and holds once the writer's fix makes the tests pass. `watch.sh` shows each window as a `sleep 60` process: under the codex process during the writer turn, and under `sh -c` during verify. Neither shows a trampoline, because the trampoline and `sandbox-exec` hand over to the command with `execve`.
 
-Press Ctrl-C once while it holds. What working looks like: the `sleep` and its trampoline disappear from `watch.sh`, `run` prints `canceled during verifying; run "fix-add" is saved as halted` and exits 2, and `sluice status fix-add` shows `Halted: infra at verifying` with cause `canceled`. Press it once: a second signal ends `sluice` at once. Then `sluice resume fix-add -repo $D/ctrlc/repo` repeats verifying from the start (the gate holds again), pays for the review, and ends `needs_human` with exit 0 on an approval. The resumed status shows `Resumed after a halt at verifying (canceled)` with the interrupted attempt's verify as `not finished (canceled)`.
+Press Ctrl-C once while the writer's `sleep` runs; a second signal ends `sluice` at once. What working looks like: codex and its `sleep` disappear from `watch.sh`, `run` prints `canceled during writing; run "fix-add" is saved as halted` and exits 2, and `sluice status fix-add` shows `Halted: infra at writing` with cause `canceled`. Attempt 1's `writer:` line reads `canceled (...)`, and the canceled turn's transcripts are kept. `sluice resume fix-add -repo $D/ctrlc/repo` then resets the worktree to the attempt's starting commit and pays for a new writer turn, which is told to sleep again; let it run. The resumed status shows `Resumed after a halt at writing (canceled)`, and the new turn's transcripts carry `-resume-1`.
+
+If the writer skipped the sleep or its shell cut it short, interrupt in verifying instead, while `holding 60 seconds` shows. That gives `canceled during verifying`, `Halted: infra at verifying` with cause `canceled`, and the attempt's verify reads `not finished (canceled)`. Resume repeats verifying from the start, so the gate holds again.
+
+Either way, a resumed run that gets through review ends `needs_human` with exit 0 on an approval, and the review is paid for.
 
 ### badreview: the writer is paid for before anyone learns the reviewer cannot run
 

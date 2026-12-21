@@ -28,6 +28,9 @@ type smokeRound struct {
 	ID               string
 	AllowedPaths     []string
 	AllowRedBase     bool
+	// WriterSleeps reports whether the goal tells the writer to run
+	// `sleep <SMOKE_HOLD_SEC>` before editing.
+	WriterSleeps bool
 }
 
 func TestSmokeSetup_RoundConfigsLoad(t *testing.T) {
@@ -54,13 +57,13 @@ func TestSmokeSetup_RoundConfigsLoad(t *testing.T) {
 				ID: "fix-add", AllowedPaths: []string{"calc.go", "CHANGELOG.md"}, AllowRedBase: true,
 			},
 		},
-		"load ctrlc round when built expects the gate check to hold SMOKE_HOLD_SEC seconds": {
+		"load ctrlc round when built expects the writer told to sleep and the gate check to hold SMOKE_HOLD_SEC seconds": {
 			config: "ctrlc/sluice.toml", task: "ctrlc/task.toml",
 			want: smokeRound{
 				Writer: codex, Reviewer: claude,
 				Verify:      [][]string{goTest, {"sh", "-c", "go test ./... >/dev/null 2>&1 || exit 0; echo tests pass, holding " + smokeHoldSec + " seconds for the interrupt; sleep " + smokeHoldSec}},
 				MaxAttempts: 2, TurnTimeoutSec: 600,
-				ID: "fix-add", AllowedPaths: calcOnly, AllowRedBase: true,
+				ID: "fix-add", AllowedPaths: calcOnly, AllowRedBase: true, WriterSleeps: true,
 			},
 		},
 		"load badreview round when built expects a codex reviewer pinned to a model that does not exist": {
@@ -123,6 +126,7 @@ func TestSmokeSetup_RoundConfigsLoad(t *testing.T) {
 				Writer: cfg.Writer, Reviewer: cfg.Reviewer, Verify: cfg.Verify,
 				MaxAttempts: cfg.MaxAttempts, TurnTimeoutSec: cfg.TurnTimeoutSec,
 				ID: task.ID, AllowedPaths: task.AllowedPaths, AllowRedBase: task.AllowRedBase,
+				WriterSleeps: strings.Contains(task.Goal, "`sleep "+smokeHoldSec+"`"),
 			}
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("round (-want +got):\n%s", diff)
@@ -326,6 +330,7 @@ func runSetupScript(t *testing.T, root string, bins smokeBins) {
 // removed and an empty global git config, so the build needs no git identity.
 func smokeCommand(t *testing.T, root string, bins smokeBins) *exec.Cmd {
 	t.Helper()
+	readSmokeScripts(t)
 	emptyConfig := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(emptyConfig, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -347,6 +352,18 @@ func smokeCommand(t *testing.T, root string, bins smokeBins) *exec.Cmd {
 	cmd := exec.CommandContext(t.Context(), "sh", filepath.Join("..", "..", "testdata", "smoke", "setup.sh"), root)
 	cmd.Env = env
 	return cmd
+}
+
+// readSmokeScripts reads every script these tests reach through sh, so that
+// go test's cache, which tracks only files the test process opens, reruns
+// the tests when a script changes.
+func readSmokeScripts(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"setup.sh", "lib.sh", "creds-check.sh", "watch.sh"} {
+		if _, err := os.ReadFile(filepath.Join("..", "..", "testdata", "smoke", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func gitOutput(t *testing.T, dir string, args ...string) string {

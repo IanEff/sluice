@@ -46,9 +46,12 @@ allowed_paths  = ["calc.go", "CHANGELOG.md"]
 allow_red_base = true
 EOF
 
-# ctrlc: the second check holds only once the tests pass. The base is red, so
-# the baseline passes through it at once; after the writer's fix it holds
-# SMOKE_HOLD_SEC seconds in verifying, where the operator interrupts.
+# ctrlc: two windows to interrupt, each SMOKE_HOLD_SEC seconds. The goal tells
+# the writer to run sleep in its shell before editing, so the operator can stop
+# a paid writer turn; that window depends on the model doing as told. The
+# second check holds only once the tests pass: the red base goes straight
+# through it at the baseline, and after the writer's fix it holds in
+# verifying, a window that depends on nothing but the fix.
 mkdir -p "$root/ctrlc"
 smoke_calc_repo "$root/ctrlc/repo"
 cat >"$root/ctrlc/sluice.toml" <<EOF
@@ -60,9 +63,9 @@ verify = [
 ]
 EOF
 smoke_pins "$root/ctrlc/sluice.toml" codex claude
-cat >"$root/ctrlc/task.toml" <<'EOF'
+cat >"$root/ctrlc/task.toml" <<EOF
 id             = "fix-add"
-goal           = "Add in calc.go subtracts instead of adding. Fix it so the existing test passes."
+goal           = "Before you edit anything, run \`sleep $SMOKE_HOLD_SEC\` in your shell and wait for it to finish; this run tests interrupting a writer mid-turn. Then: Add in calc.go subtracts instead of adding. Fix it so the existing test passes."
 allowed_paths  = ["calc.go"]
 allow_red_base = true
 EOF
@@ -132,7 +135,7 @@ Paid; run each yourself, one at a time, and watch from a second terminal:
   $script_dir/watch.sh $root/live/repo fix-add
 
   $s run -repo $root/ctrlc/repo -config $root/ctrlc/sluice.toml -task $root/ctrlc/task.toml
-  #   press Ctrl-C once watch shows "verifying" and the sleep, then:
+  #   press Ctrl-C while watch shows the writer's sleep (or, failing that, the verify gate's), then:
   $s resume fix-add -repo $root/ctrlc/repo
 
   $s run -repo $root/badreview/repo -config $root/badreview/sluice.toml -task $root/badreview/task.toml
