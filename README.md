@@ -1,6 +1,6 @@
 # sluice
 
-Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, `agy`, or `fake`), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Parallel waves don't exist yet.
+Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, or `fake`; `agy` is refused with exit 2 until its adapter works), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Parallel waves don't exist yet.
 
 `sluice` owns `git`; agents edit files inside a `FileMask` and never commit, switch branches, or merge.
 
@@ -58,13 +58,12 @@ Transcripts are never deleted, not even by `sluice drop`; remove a run's directo
 
 ## Live vendor runs and the sandbox
 
-Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's and `agy`'s interactive logins among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
+Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's interactive login among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
 
 | Vendor | Login a sandboxed turn uses | Set up once |
 |---|---|---|
 | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` from the environment | `claude setup-token`, then export the token |
 | `codex` | a copy of `$CODEX_HOME/auth.json` (default `~/.codex`) staged into the turn, or `OPENAI_API_KEY` | `codex login`; a token codex refreshes mid-turn is written back to the host copy if the account matches and the host copy did not change underneath it |
-| `agy` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | an API key; the interactive `agy login` lives only in the keychain |
 
 A turn with none of these halts before the CLI starts (`agent.ErrNoLogin`).
 
@@ -82,7 +81,7 @@ A turn with none of these halts before the CLI starts (`agent.ErrNoLogin`).
 
 The `verify` floor gets the strictest column because it is the one place sluice certainly executes code the writer produced. Its environment is cut to `sandbox.BaseEnv`, so no API key or `SSH_AUTH_SOCK` reaches a test binary even without a sandbox.
 
-When the host has no usable sandbox (no `bwrap`, or `sluice` itself running inside a Seatbelt sandbox), runs halt unless `sluice.toml` sets `allow_unsandboxed = true`. With it set, `codex` and `agy` fall back to their own `--sandbox` flags, `claude` writers lose `Bash`, and the gap is recorded in `run.json`'s `not_checked`.
+When the host has no usable sandbox (no `bwrap`, or `sluice` itself running inside a Seatbelt sandbox), runs halt unless `sluice.toml` sets `allow_unsandboxed = true`. With it set, `codex` falls back to its own `--sandbox` flag, `claude` writers lose `Bash`, and the gap is recorded in `run.json`'s `not_checked`.
 
 What the sandbox does not stop:
 

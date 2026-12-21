@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianeff/sluice/internal/orchestrator"
 	"github.com/ianeff/sluice/internal/store"
 )
 
@@ -371,6 +372,66 @@ binary = %q
 			t.Errorf("first reviewer transcript = %q (err %v), want the chatter that halted the run", kept, err)
 		}
 	})
+}
+
+func TestCLIRun_RefusesAgy(t *testing.T) {
+	t.Parallel()
+
+	for _, role := range []string{"writer", "reviewer"} {
+		t.Run("sluice run when "+role+" names agy exits 2 before provisioning", func(t *testing.T) {
+			t.Parallel()
+
+			repoDir, scratchDir := initCLITestRepo(t)
+			agy := "[%s]\nvendor = \"agy\"\nmodel  = \"gemini-2.5-pro\"\n"
+			otherPin := "[%s]\nvendor = \"claude\"\nmodel  = \"claude-sonnet-4-6\"\n"
+			otherRole := "reviewer"
+			if role == "reviewer" {
+				otherRole = "writer"
+			}
+			writeText(t, filepath.Join(repoDir, "sluice.toml"),
+				"verify = [[\"true\"]]\n"+fmt.Sprintf(agy, role)+fmt.Sprintf(otherPin, otherRole))
+			task := filepath.Join(scratchDir, "task.toml")
+			writeText(t, task, "id = \"no-agy\"\ngoal = \"anything\"\nallowed_paths = [\"answer.txt\"]\n")
+
+			var out, errBuf bytes.Buffer
+			if code := run(t.Context(), []string{"run", "-task", task, "-repo", repoDir}, &out, &errBuf); code != 2 {
+				t.Fatalf("run code = %d, want 2\nstderr: %s", code, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), "agy") || !strings.Contains(errBuf.String(), "not supported in this version") {
+				t.Errorf("stderr = %q, want it to name agy as unsupported in this version", errBuf.String())
+			}
+			if err := exec.Command("git", "-C", repoDir, "rev-parse", "--verify", "sluice/no-agy").Run(); err == nil {
+				t.Errorf("branch sluice/no-agy exists; want nothing provisioned")
+			}
+		})
+	}
+}
+
+func TestCLIStatus_ShowsRunNamingAgy(t *testing.T) {
+	t.Parallel()
+
+	repoDir, _ := initCLITestRepo(t)
+	rec := orchestrator.Run{
+		SchemaVersion: orchestrator.CurrentSchemaVersion,
+		ID:            "old-agy",
+		Status:        orchestrator.StatusHalted,
+		Config: orchestrator.Config{
+			Writer:   orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
+			Reviewer: orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
+		}.WithDefaults(),
+		Task: orchestrator.Task{ID: "old-agy", Goal: "old", AllowedPaths: []string{"**"}},
+	}
+	if err := store.New(filepath.Join(repoDir, ".git", "sluice", "runs")).Save(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run(t.Context(), []string{"status", "-repo", repoDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("status code = %d, want 0: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "old-agy") {
+		t.Errorf("status output missing the agy run:\n%s", out.String())
+	}
 }
 
 func initCLITestRepo(t *testing.T) (repoDir, scratchDir string) {
