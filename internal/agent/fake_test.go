@@ -111,37 +111,37 @@ func TestRouterInvoke_Error(t *testing.T) {
 	cases := map[string]struct {
 		ctx     context.Context
 		spec    orchestrator.TurnSpec
-		wantErr error
+		wantErr []error // every one must match with errors.Is
 	}{
 		"Invoke when vendor is unregistered returns ErrInvalidConfig": {
 			ctx: t.Context(),
 			spec: orchestrator.TurnSpec{
 				Pin: orchestrator.AgentPin{Vendor: "unknown", Model: "m1"},
 			},
-			wantErr: orchestrator.ErrInvalidConfig,
+			wantErr: []error{orchestrator.ErrInvalidConfig},
 		},
 		"Invoke when fake binary path is empty returns ErrInvalidConfig": {
 			ctx: t.Context(),
 			spec: orchestrator.TurnSpec{
 				Pin: orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: ""},
 			},
-			wantErr: orchestrator.ErrInvalidConfig,
+			wantErr: []error{orchestrator.ErrInvalidConfig},
 		},
 		"Invoke when context is already canceled returns context.Canceled": {
 			ctx: canceledCtx,
 			spec: orchestrator.TurnSpec{
 				Pin: orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: hangScript},
 			},
-			wantErr: context.Canceled,
+			wantErr: []error{context.Canceled},
 		},
-		"Invoke when fake script exceeds timeout kills process group and returns DeadlineExceeded": {
+		"Invoke when fake script exceeds timeout kills process group and returns ErrTurnTimedOut and DeadlineExceeded": {
 			ctx: t.Context(),
 			spec: orchestrator.TurnSpec{
 				Pin:         orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: hangScript},
 				WorktreeDir: t.TempDir(),
 				Timeout:     2 * time.Second,
 			},
-			wantErr: context.DeadlineExceeded,
+			wantErr: []error{orchestrator.ErrTurnTimedOut, context.DeadlineExceeded},
 		},
 	}
 
@@ -151,8 +151,10 @@ func TestRouterInvoke_Error(t *testing.T) {
 
 			start := time.Now()
 			_, err := agent.NewRouter(newHost(t, nil)).Invoke(tc.ctx, tc.spec)
-			if !errors.Is(err, tc.wantErr) {
-				t.Errorf("Invoke() err = %v, want %v", err, tc.wantErr)
+			for _, want := range tc.wantErr {
+				if !errors.Is(err, want) {
+					t.Errorf("Invoke() err = %v, want %v", err, want)
+				}
 			}
 			if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
 				t.Errorf("Invoke() took %s (process group leak)", elapsed)
