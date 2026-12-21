@@ -33,7 +33,7 @@ var goldenCases = []goldenCase{
 	{name: "status after the reviewer's reply could not be read shows the halt and what ran before it", golden: "halted.golden", id: "flaky-review", task: flakyTask, wantCode: 2},
 	{name: "status after resuming past a halt shows the halt and both rounds of evidence", golden: "resumed.golden", id: "flaky-review", task: flakyTask, resume: true, wantCode: 2},
 	{name: "status when the base already fails and the task did not allow it shows the baseline and no attempt", golden: "red-base.golden", id: "fix-add", task: strictTask, wantCode: 2},
-	{name: "status after the reviewer's executable is missing shows the prerequisite halt, the writer's check and nothing provisioned", golden: "reviewer-prerequisite.golden", id: "fix-add", task: repairTask, wantCode: 2, reviewer: "sluice-no-such-reviewer"},
+	{name: "status after the reviewer's executable is missing shows the prerequisite halt, the writer's prerequisite line and nothing provisioned", golden: "reviewer-prerequisite.golden", id: "fix-add", task: repairTask, wantCode: 2, reviewer: "sluice-no-such-reviewer"},
 }
 
 // TestStatusGolden pins what `sluice status <id>` prints for runs that
