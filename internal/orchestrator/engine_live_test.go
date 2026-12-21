@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +101,10 @@ type streamingAgents struct {
 	specs  []orchestrator.TurnSpec
 	// writeErrs counts live writes that failed and were carried on past.
 	writeErrs int
+	// dieOnWriter names writer turns, counting from 1, that end their
+	// goroutine once they have printed, as a killed sluice stops: nothing after
+	// Invoke runs.
+	dieOnWriter map[int]bool
 }
 
 func newStreamingAgents(sink *liveSink) *streamingAgents {
@@ -118,6 +123,9 @@ func (a *streamingAgents) Invoke(_ context.Context, spec orchestrator.TurnSpec) 
 		}
 	}
 	a.during[fmt.Sprintf("%s-%d", spec.Role, a.turns[spec.Role])] = a.sink.liveFiles()
+	if spec.Role == orchestrator.RoleWriter && a.dieOnWriter[a.turns[spec.Role]] {
+		runtime.Goexit()
+	}
 	if spec.Role == orchestrator.RoleWriter {
 		return orchestrator.TurnOutput{Stdout: "writer said hi", Stderr: "writer warned"}, nil
 	}
@@ -318,4 +326,87 @@ func TestEngineLiveTranscripts_Failure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEngineLiveTranscripts_KilledTwice(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RunUntilStop when the writer is killed, resumed, killed again and resumed keeps both killed turns' live files and gives the third turn its own", func(t *testing.T) {
+		t.Parallel()
+		sink := newLiveSink()
+		agents := newStreamingAgents(sink)
+		agents.dieOnWriter = map[int]bool{1: true, 2: true}
+		eng := liveEngine(sink, agents)
+		runs := eng.Store
+
+		// dies runs fn on a goroutine that a dying writer turn ends, and waits.
+		dies := func(fn func()) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				fn()
+			}()
+			<-done
+		}
+		// recoverKilled loads the record a killed sluice left, recovers it as resume
+		// does, and saves it.
+		recoverKilled := func() orchestrator.Run {
+			r, err := runs.Load(t.Context(), "twice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Status != orchestrator.StatusWriting {
+				t.Fatalf("stored status = %s, want writing as a killed writer turn leaves it", r.Status)
+			}
+			if err := eng.RecoverInterrupted(&r); err != nil {
+				t.Fatalf("RecoverInterrupted() unexpected err: %v", err)
+			}
+			if err := runs.Save(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+
+		dies(func() {
+			_, err := eng.StartNew(t.Context(), validTestConfig(), validTestTask("twice"))
+			t.Errorf("StartNew() returned (err %v), want its writer turn to die", err)
+		})
+		first := sink.liveFiles()
+		r := recoverKilled()
+		dies(func() {
+			_, err := eng.RunUntilStop(t.Context(), r)
+			t.Errorf("RunUntilStop() returned (err %v), want its writer turn to die", err)
+		})
+		second := sink.liveFiles()
+		got, err := eng.RunUntilStop(t.Context(), recoverKilled())
+		if err != nil {
+			t.Fatalf("RunUntilStop() unexpected err: %v", err)
+		}
+		if got.Status != orchestrator.StatusNeedsHuman {
+			t.Fatalf("Status = %s (%s), want needs_human", got.Status, got.HaltReason)
+		}
+
+		wantFirst := map[string]string{
+			"attempt-01-writer.out.live": "writer streamed",
+			"attempt-01-writer.err.live": "writer streamed",
+		}
+		if diff := cmp.Diff(wantFirst, first); diff != "" {
+			t.Fatalf("live files after the first kill mismatch (-want +got):\n%s", diff)
+		}
+		wantSecond := maps.Clone(wantFirst)
+		wantSecond["attempt-01-writer-resume-1.out.live"] = "writer streamed"
+		wantSecond["attempt-01-writer-resume-1.err.live"] = "writer streamed"
+		if diff := cmp.Diff(wantSecond, second); diff != "" {
+			t.Fatalf("live files after the second kill mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(wantSecond, sink.liveFiles()); diff != "" {
+			t.Errorf("live files after the third turn mismatch, want both killed turns' kept as they were (-want +got):\n%s", diff)
+		}
+		third := agents.during["writer-3"]
+		for _, name := range []string{"attempt-01-writer-resume-2.out.live", "attempt-01-writer-resume-2.err.live"} {
+			if third[name] != "writer streamed" {
+				t.Errorf("during the third writer turn %s = %q, want its own live file holding its output", name, third[name])
+			}
+		}
+	})
 }
