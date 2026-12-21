@@ -57,8 +57,8 @@ func TestShippedFixtures(t *testing.T) {
 				verdict = orchestrator.VerdictRevise
 			}
 			res := reviewscore.Score(fx, reviewscore.Observation{
-				Review: orchestrator.RawReview{Verdict: verdict, Findings: kept}, Kept: kept,
-			}, reviewscore.DefaultPolicy())
+				Review: orchestrator.RawReview{Verdict: verdict, Access: orchestrator.AccessSufficient, Findings: kept}, Kept: kept,
+			})
 
 			if res.Status != reviewscore.StatusScored || len(res.Misses) != 0 || len(res.FalsePositives) != 0 || len(res.Detections) != len(fx.Expected) {
 				t.Errorf("ideal reviewer result = %+v, want every expected defect detected and nothing else", res)

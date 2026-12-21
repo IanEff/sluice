@@ -120,7 +120,7 @@ Record the OS, backend, role, CLI version and pinned model for every live run. B
 
 ## Measuring review quality (C2)
 
-A matching quote establishes that a cited line exists. It does not establish that the claim is correct or that an approving reviewer inspected the change. Demonstrate access to the actual diff **and unchanged callers** for each advertised reviewer configuration. Missing essential access makes review inconclusive; a checklist or valid JSON cannot substitute for that capability.
+A matching quote establishes that a cited line exists. It does not establish that the claim is correct or that an approving reviewer inspected the change. Demonstrate access to the actual diff **and unchanged callers** for each advertised reviewer configuration. Missing essential access makes review inconclusive; a checklist or valid JSON cannot substitute for that capability. The loop acts on the reviewer's own `access` field ([design §6](design.md#review-is-repo-aware)), which catches a reviewer that says it was blind, not one that does not notice.
 
 Build small, hand-reviewed repositories with compiling defects and clean controls. Include wrong caller wiring, an unused parsed option, a cross-package contract regression, incorrect retry accounting, an omitted acceptance criterion and a reintroduced rejected design. Specify expected defects and acceptable evidence locations before scoring. Accept equivalent substantiated findings, not just expected wording.
 
@@ -143,7 +143,7 @@ The scorer reports each measure on its own:
 | Invalid | Output that is not a valid verdict. Not a miss, not clean. |
 | Declared gaps | The reviewer's `not_checked` entries, always listed. |
 
-A review is **inconclusive**, never clean, when the reviewer could not run (start failure, timeout, non-zero exit) or declares a gap whose text mentions the diff or callers (`DefaultPolicy`). Inconclusive and invalid samples are counted but add to no detection, miss or false-positive figure.
+A review is **inconclusive**, never clean, when the reviewer could not run (start failure, timeout, non-zero exit) or its verdict says `"access":"insufficient"`. The text of `not_checked` decides nothing. Inconclusive and invalid samples are counted but add to no detection, miss or false-positive figure.
 
 Run the offline tests with `go test -race ./internal/reviewscore`. The live harness (`TestLiveReviewQuality`, build tag `integration`) spends tokens. It runs a vendor only when `SLUICE_REVIEWSCORE_<VENDOR>_MODEL` pins a model, writes one `RunRecord` JSON per run (fixture revision hash, full prompt, pinned model, CLI `--version`, sample number, raw output, score), and fails only on harness faults, never on a low score.
 

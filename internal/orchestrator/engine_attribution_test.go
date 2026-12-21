@@ -109,7 +109,7 @@ func TestEngineRefusedEdits(t *testing.T) {
 		t.Parallel()
 		got := startEvidenceRun(t, &stubVerifier{}, &stubAgents{
 			writerOutputs: []orchestrator.TurnOutput{refused},
-			reviewOutputs: []string{`{"verdict":"approve","findings":[],"not_checked":[]}`},
+			reviewOutputs: []string{`{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}`},
 		})
 		if got.Status != orchestrator.StatusNeedsHuman {
 			t.Errorf("Status = %q (%+v), want needs_human", got.Status, halted(got))

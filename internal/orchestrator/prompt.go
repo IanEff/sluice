@@ -102,7 +102,8 @@ func BuildReviewerPrompt(task Task, baseSHA, headSHA string, docs []SteeringDoc,
 
 	b.WriteString("\n## Output Format\n")
 	b.WriteString("Respond with a single JSON object and no other text:\n")
-	b.WriteString(`{"verdict":"approve|revise","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}` + "\n")
+	b.WriteString(`{"verdict":"approve|revise","access":"sufficient|insufficient","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}` + "\n")
+	b.WriteString(`Set "access" to "insufficient" if you could not read all of the diff or a caller you needed to judge it, whatever your verdict; otherwise "sufficient".` + "\n")
 
 	return b.String()
 }

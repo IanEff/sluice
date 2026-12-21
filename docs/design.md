@@ -61,7 +61,7 @@ stateDiagram-v2
     verifying --> halted : same at max_attempts, or a check that never started
     reviewing --> needs_human : approve (0 kept blocking findings)
     reviewing --> writing : revise (attempt < max_attempts)
-    reviewing --> halted : revise at cap OR crash/no verdict (fail-closed)
+    reviewing --> halted : revise at cap OR crash/no verdict OR insufficient access (fail-closed)
     needs_human --> landed : sluice land
     needs_human --> dropped : sluice drop
     halted --> reviewing : sluice resume (reviewer infra error)
@@ -156,10 +156,12 @@ The reviewer runs in the worktree under `ReviewerMask`, in a fresh process each 
 On a repair round the prompt also lists the findings that reviews of earlier attempts kept, so the reviewer is not starting blind. They are a reference, not a transcript: it is asked to check the blocking ones first and then review the whole diff as before. Dropped findings are left out, and so is any review of the current attempt, so a review repeated after a halt is shown the same list. Finding text is model output quoting files the writer wrote, so it goes in as delimited data, one JSON object per line; that stops it from closing the block, not from persuading a model that reads it. The expected reply is strict JSON:
 
 ```json
-{"verdict":"approve|revise","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}
+{"verdict":"approve|revise","access":"sufficient|insufficient","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}
 ```
 
-Acceptance requires `approve` with zero *kept* blocking findings. A `revise` with no verified blockers halts as infrastructure failure. A matching citation establishes that the quoted source exists, not that the claim is correct. An approval need not include findings. [Reviewer evaluation](evaluation.md#measuring-review-quality-c2) tests whether a configuration actually detects known defects.
+`access` is required: the reviewer says whether it could read all of the diff and the callers it needed, and a verdict without the field is invalid (`invalid_verdict`). `insufficient` halts the run as `infra` / `inconclusive_review` whatever the verdict: no repair attempt is spent, the writer is not told the findings, and `resume` pays for another review. `not_checked` is reported and decides nothing. A reviewer that cannot run `git diff`, such as an unconfined `claude` (§7), is expected to report `insufficient` every time, so resuming helps only after its access changes.
+
+Acceptance requires `approve` with `access` `sufficient` and zero *kept* blocking findings. A `revise` with no verified blockers halts as infrastructure failure. A matching citation establishes that the quoted source exists, not that the claim is correct. An approval need not include findings. [Reviewer evaluation](evaluation.md#measuring-review-quality-c2) tests whether a configuration actually detects known defects.
 
 ## 7. The kernel sandbox
 

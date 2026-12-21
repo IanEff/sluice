@@ -141,7 +141,7 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
     printf 'fixed\n' > answer.txt
   fi
 elif [ "$SLUICE_ROLE" = "reviewer" ]; then
-  printf '{"verdict":"approve","findings":[{"path":"answer.txt","line":1,"quote":"fixed","claim":"verified output","blocking":false},{"path":"answer.txt","line":99,"quote":"ghost","claim":"hallucinated line","blocking":false}],"not_checked":["live network"]}\n'
+  printf '{"verdict":"approve","access":"sufficient","findings":[{"path":"answer.txt","line":1,"quote":"fixed","claim":"verified output","blocking":false},{"path":"answer.txt","line":99,"quote":"ghost","claim":"hallucinated line","blocking":false}],"not_checked":["live network"]}\n'
 fi
 `)
 
@@ -320,7 +320,7 @@ if [ ! -f %q ]; then
   printf 'not valid json at all\n'
   exit 0
 fi
-printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `, flagFile, flagFile))
 
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`

@@ -110,7 +110,7 @@ func TestLiveReviewQuality(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					res := reviewscore.Score(fx, obs, reviewscore.DefaultPolicy())
+					res := reviewscore.Score(fx, obs)
 					results = append(results, res)
 
 					rec := reviewscore.RunRecord{

@@ -14,10 +14,10 @@ func TestEngineReviewerEarlierFindings(t *testing.T) {
 	t.Parallel()
 
 	const (
-		firstReview = `{"verdict":"revise","findings":[` +
+		firstReview = `{"verdict":"revise","access":"sufficient","findings":[` +
 			`{"path":"a.go","line":1,"quote":"q1","claim":"kept-first","blocking":true},` +
 			`{"path":"a.go","line":2,"quote":"q2","claim":"dropped-first","blocking":true}],"not_checked":[]}`
-		secondReview = `{"verdict":"revise","findings":[{"path":"b.go","line":1,"quote":"q3","claim":"kept-second","blocking":true}],"not_checked":[]}`
+		secondReview = `{"verdict":"revise","access":"sufficient","findings":[{"path":"b.go","line":1,"quote":"q3","claim":"kept-second","blocking":true}],"not_checked":[]}`
 	)
 	kept := []orchestrator.Finding{{Path: "a.go", Line: 1, Quote: "q1", Claim: "kept-first", Blocking: true}}
 

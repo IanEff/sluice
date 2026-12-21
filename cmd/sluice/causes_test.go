@@ -13,6 +13,7 @@ func TestHaltCauses(t *testing.T) {
 	for name, category := range map[string]orchestrator.HaltCategory{
 		"haltCauses when the halt is a setup failure has advice": orchestrator.HaltSetup,
 		"haltCauses when the CLI refused the edits has advice":   orchestrator.HaltRefused,
+		"haltCauses when the review was inconclusive has advice": orchestrator.HaltInconclusive,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

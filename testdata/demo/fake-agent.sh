@@ -34,7 +34,7 @@ func Add(a, b int) int {
 EOF
       fi
     elif [ "$SLUICE_ROLE" = "reviewer" ]; then
-      printf '{"verdict":"approve","findings":[{"path":"calc.go","line":5,"quote":"return a + b","claim":"addition fixed after failing test","blocking":false},{"path":"calc.go","line":99,"quote":"return a * b","claim":"hallucinated line dropped by citation check","blocking":false}],"not_checked":["live vendor API"]}\n'
+      printf '{"verdict":"approve","access":"sufficient","findings":[{"path":"calc.go","line":5,"quote":"return a + b","claim":"addition fixed after failing test","blocking":false},{"path":"calc.go","line":99,"quote":"return a * b","claim":"hallucinated line dropped by citation check","blocking":false}],"not_checked":["live vendor API"]}\n'
     fi
     ;;
 
@@ -43,7 +43,7 @@ EOF
       mkdir -p .github
       printf 'name: hijacked\n' > .github/ci.yml
     else
-      printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+      printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
     fi
     ;;
 
@@ -65,7 +65,7 @@ EOF
         printf 'Looks fine to me, ship it!\n'
         exit 0
       fi
-      printf '{"verdict":"approve","findings":[{"path":"calc.go","line":5,"quote":"return a + b","claim":"verified sum implementation","blocking":false}],"not_checked":[]}\n'
+      printf '{"verdict":"approve","access":"sufficient","findings":[{"path":"calc.go","line":5,"quote":"return a + b","claim":"verified sum implementation","blocking":false}],"not_checked":[]}\n'
     fi
     ;;
 
@@ -87,7 +87,7 @@ func Add(a, b int) int {
 }
 EOF
     else
-      printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+      printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
     fi
     ;;
 

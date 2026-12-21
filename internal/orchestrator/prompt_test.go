@@ -231,6 +231,8 @@ func TestBuildReviewerPrompt(t *testing.T) {
 		"BuildReviewerPrompt includes steering doc path":       "AGENTS.md",
 		"BuildReviewerPrompt includes steering doc content":    "Fail closed on malformed verdicts.",
 		"BuildReviewerPrompt includes verdict JSON schema":     `"verdict":"approve|revise"`,
+		"BuildReviewerPrompt includes access JSON schema":      `"access":"sufficient|insufficient"`,
+		"BuildReviewerPrompt says when access is insufficient": "could not read all of the diff or a caller",
 		"BuildReviewerPrompt includes claim and blocking keys": `"claim":"...","blocking":true`,
 		"BuildReviewerPrompt includes not_checked JSON key":    `"not_checked"`,
 	}
@@ -265,7 +267,8 @@ Fail closed.
 
 ## Output Format
 Respond with a single JSON object and no other text:
-{"verdict":"approve|revise","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}
+{"verdict":"approve|revise","access":"sufficient|insufficient","findings":[{"path":"...","line":1,"quote":"...","claim":"...","blocking":true}],"not_checked":["..."]}
+Set "access" to "insufficient" if you could not read all of the diff or a caller you needed to judge it, whatever your verdict; otherwise "sufficient".
 `
 	got := orchestrator.BuildReviewerPrompt(task, "abc1234", "def5678", docs, nil)
 	if diff := cmp.Diff(want, got); diff != "" {

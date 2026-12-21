@@ -33,7 +33,7 @@ func TestCompiledBinaryOrphanedWriter(t *testing.T) {
 set -eu
 cat >/dev/null
 if [ "$SLUICE_ROLE" = "reviewer" ]; then
-  printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+  printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
   exit 0
 fi
 if [ ! -e %[2]q ]; then
