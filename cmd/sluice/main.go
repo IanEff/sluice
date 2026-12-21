@@ -175,6 +175,14 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		if _, err := os.Stat(st.TranscriptDir(id)); err == nil {
 			fmt.Fprintf(stdout, "\nTranscripts: %s\n", st.TranscriptDir(id))
 		}
+		live, err := st.LiveTranscripts(id)
+		if err != nil {
+			fmt.Fprintf(stderr, "sluice status: %v\n", err)
+			return 2
+		}
+		if len(live) > 0 {
+			fmt.Fprintf(stdout, "Output of a turn still running, or of one that never finished: %s\n", strings.Join(live, ", "))
+		}
 		return 0
 	}
 
