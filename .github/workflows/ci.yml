@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Runs on main all
+# finish: macOS runners can take longer to start than the gap between merges,
+# so cancelling there left merges with no macOS result at all.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
