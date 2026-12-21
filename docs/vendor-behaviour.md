@@ -38,7 +38,7 @@ Findings 1 to 4 were shown with planted files and each CLI run directly. No full
 
 `claude` turns load no project settings, hooks, MCP servers or `CLAUDE.md`. A repository that relied on `claude` reading `CLAUDE.md` must list it in `steering_files`. Checked against `claude` 2.1.353 with planted files and the fake API: the same files took effect without the flags, none did with them, and a writer could still `Write`.
 
-`claude` turns also pass `--output-format stream-json --verbose`. A writer that changed nothing after a refused `Edit`, `Write` or `NotebookEdit` halts as `edit_refused`, and a turn killed while its last event was `api_retry` halts as `agent_failed` without spending an attempt (findings 8 and 13). Checked against `claude` 2.1.353 and the fake API for the event shapes; no live vendor turn has run with these flags. One transient retry followed by a single response longer than the rest of the timeout is also read as an outage.
+`claude` turns also pass `--output-format stream-json --verbose`. A writer that changed nothing after a refused `Edit`, `Write` or `NotebookEdit` halts as `edit_refused`, and a turn killed while its last event was `api_retry` halts as `agent_failed` without spending an attempt (findings 8 and 13). Checked against `claude` 2.1.353 and the fake API for the event shapes. Live writer turns ran with these flags on 2026-12-21; none of them hit a refusal or a retry. One transient retry followed by a single response longer than the rest of the timeout is also read as an outage.
 
 `codex` turns never ask for approval, load no `AGENTS.md` of their own, and mark the worktree untrusted, so finding 12 no longer reaches unconfined turns. The adapter tests below showed two things the probe had not:
 
