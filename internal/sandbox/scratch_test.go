@@ -2,10 +2,12 @@ package sandbox_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -56,10 +58,12 @@ func TestScratchEnv_PointsLocatorsIntoScratchAndKeepsHostModuleCache(t *testing.
 }
 
 // TestScratchEnv_KernelSandboxGoBuild pins that a confined writer can build a
-// committed Go module with [sandbox.Scratch.Env] while the host module cache
-// stays unwritable. The go command stamps the main module's version from git
-// and tries to record it in the module cache; the sandbox refuses that write
-// and the go command only warns ("go: writing stat cache").
+// committed Go module in a linked worktree with [sandbox.Scratch.Env] while the
+// host module cache stays unwritable. The go command stamps the main module's
+// version from git and tries to record it in the module cache. The sandbox
+// refuses that write: Seatbelt with EPERM, which the go command prints as a
+// "go: writing stat cache" warning, and bubblewrap with EROFS, which the go
+// command does not print. The build exits 0 under both.
 func TestScratchEnv_KernelSandboxGoBuild(t *testing.T) {
 	t.Parallel()
 
@@ -68,18 +72,23 @@ func TestScratchEnv_KernelSandboxGoBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wt := canonDir(t)
+	repo := canonDir(t)
+	wt := filepath.Join(canonDir(t), "wt")
 	modCache := canonDir(t)
-	writeTestFile(t, filepath.Join(wt, "go.mod"), "module example.com/app\n\ngo 1.26\n")
-	writeTestFile(t, filepath.Join(wt, "main.go"), "package main\n\nfunc main() {}\n")
+	writeTestFile(t, filepath.Join(repo, "go.mod"), "module example.com/app\n\ngo 1.26\n")
+	writeTestFile(t, filepath.Join(repo, "main.go"), "package main\n\nfunc main() {}\n")
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"add", "-A"},
 		{"-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial"},
+		{"worktree", "add", "-q", "-b", "writer", wt},
 	} {
-		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", wt}, args...)...).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+	}
+	if info, err := os.Lstat(filepath.Join(wt, ".git")); err != nil || info.IsDir() {
+		t.Fatalf("worktree .git = %v (err %v), want a gitlink file", info, err)
 	}
 
 	s, err := sandbox.NewScratch()
@@ -92,11 +101,16 @@ func TestScratchEnv_KernelSandboxGoBuild(t *testing.T) {
 		}
 	})
 	env := s.Env(sandbox.OverrideEnv(os.Environ(), "GOMODCACHE="+modCache, "GOFLAGS=", "GOTOOLCHAIN=local", "GOPROXY=off"))
+	// The shape of a writer turn's policy: scratch and the worktree writable,
+	// its gitlink read-only, the main repository's git dir outside every
+	// writable path, credential stores hidden, network on.
 	writer := sandbox.Policy{
 		WritablePaths: []string{s.Root, wt},
 		ReadOnlyPaths: []string{filepath.Join(wt, ".git")},
+		HiddenPaths:   sandbox.DefaultHiddenPaths(canonDir(t)),
+		Network:       true,
 	}
-	run := func(t *testing.T, bin string, args ...string) ([]byte, error) {
+	run := func(t *testing.T, bin string, args ...string) (string, error) {
 		t.Helper()
 		wrapped, wrappedArgs, cleanup, err := sb.Wrap(writer, bin, args)
 		if err != nil {
@@ -109,26 +123,39 @@ func TestScratchEnv_KernelSandboxGoBuild(t *testing.T) {
 		}()
 		cmd := exec.CommandContext(t.Context(), wrapped, wrappedArgs...)
 		cmd.Dir, cmd.Env = wt, env
-		return cmd.CombinedOutput()
+		out, err := cmd.CombinedOutput()
+		return string(out), err
 	}
 
-	t.Run("go build when the host module cache is unwritable exits 0 and leaves the cache empty", func(t *testing.T) {
+	t.Run("go build when the host module cache is unwritable exits 0, leaves the cache empty, and warns only under Seatbelt", func(t *testing.T) {
 		out, err := run(t, goBin, "build", "-o", filepath.Join("bin", "app"), ".")
 		if err != nil {
 			t.Fatalf("confined go build failed: %v\n%s", err, out)
 		}
-		t.Logf("confined go build output: %q", out)
 		if _, err := os.Stat(filepath.Join(wt, "bin", "app")); err != nil {
 			t.Errorf("built binary missing: %v", err)
 		}
 		if entries, err := os.ReadDir(modCache); err != nil || len(entries) != 0 {
 			t.Errorf("host module cache = %v (err %v), want it empty", entries, err)
 		}
+		switch sb.Backend() {
+		case sandbox.BackendSeatbelt:
+			if !strings.Contains(out, "go: writing stat cache") || !strings.Contains(out, "operation not permitted") {
+				t.Errorf("go build output = %q, want the refused stat-cache write reported as EPERM", out)
+			}
+		case sandbox.BackendBwrap:
+			if strings.Contains(out, "writing stat cache") {
+				t.Errorf("go build output = %q, want no stat-cache warning for an EROFS refusal", out)
+			}
+		}
 	})
 
-	t.Run("write when the target is the host module cache is refused", func(t *testing.T) {
+	t.Run("write when the target is the host module cache is refused and creates nothing", func(t *testing.T) {
 		if out, err := run(t, "/bin/sh", "-c", `echo x > "$GOMODCACHE/planted"`); err == nil {
 			t.Errorf("expected the kernel sandbox to refuse a module cache write; output: %q", out)
+		}
+		if _, err := os.Stat(filepath.Join(modCache, "planted")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("planted file in host module cache: stat err = %v, want not exist", err)
 		}
 	})
 }
