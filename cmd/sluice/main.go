@@ -329,7 +329,7 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	} else {
 		// A run stopped during setup may have a branch and checkout its
 		// record never named.
-		left, err = ws.RemoveUnrecorded(ctx, r.ID, r.Config.BaseBranch, r.BaseSHA)
+		left, err = ws.RemoveUnrecorded(ctx, r.ID, r.Config.BaseBranch)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
@@ -584,9 +584,10 @@ the scratch worktree directory, and deleting git branch sluice/<id>.
 
 For a run stopped during setup, whose record names no checkout, drop removes
 branch sluice/<id> and its checkout only when they are as provisioning left
-them: at the base commit, unlocked, with nothing modified, untracked or ignored.
-Anything else is left in place; drop names it, says why, prints the commands
-that remove it, and still marks the run dropped.
+them: at the base branch's current commit, unlocked, with nothing modified,
+untracked or ignored. Anything else, including an untouched branch whose base
+branch has moved on since, is left in place; drop names it, says why, prints
+the commands that remove it, and still marks the run dropped.
 
 Flags:
   -repo <dir>     Path inside target git repository (default ".")
@@ -667,7 +668,8 @@ func printRunTable(w io.Writer, runs []orchestrator.Run) {
 }
 
 func printRunDetail(w io.Writer, r orchestrator.Run) {
-	branch := "none (not provisioned)"
+	// A run killed during setup may have a branch the record never named.
+	branch := "none recorded"
 	if r.Branch != "" {
 		branch = fmt.Sprintf("%s (%s..%s)", r.Branch, shortSHA(r.BaseSHA), shortSHA(r.HeadSHA))
 	}

@@ -443,15 +443,18 @@ type Leftover struct {
 	// Why says how what was found differs from what [Git.Provision] leaves.
 	Why string
 	// Commands are shell command lines, each runnable from any directory, that
-	// delete it by hand along with whatever it holds.
+	// delete it by hand along with whatever it holds. A main checkout holding
+	// the branch is detached from it rather than deleted.
 	Commands []string
 }
 
 // RemoveUnrecorded removes what [Git.Provision] may have made for id when the
 // run's record never saved it, as when sluice stopped during setup: branch
-// sluice/<id> and the checkout at the path Provision uses for id. baseSHA is
-// the run's recorded base commit; when it is empty, RemoveUnrecorded uses
-// baseBranch's current commit, as Provision would.
+// sluice/<id> and the checkout at the path Provision uses for id. The base
+// commit it checks against is baseBranch's current one, as Provision would use:
+// a record that names no checkout names no base commit either, since the run
+// saves the three together. So when baseBranch has moved on since the setup
+// that stopped, even an untouched branch and checkout are left and reported.
 //
 // It removes them only in a state Provision adopts: the branch at that commit,
 // with no checkout and nothing at the path, or checked out at the path,
@@ -463,7 +466,7 @@ type Leftover struct {
 // looks at another id's branch or checkout. Like Provision, it waits for any
 // other provisioning in the repository, until ctx ends. It fails with
 // [orchestrator.ErrInvalidTask] for an id Provision refuses.
-func (g *Git) RemoveUnrecorded(ctx context.Context, id, baseBranch, baseSHA string) (*Leftover, error) {
+func (g *Git) RemoveUnrecorded(ctx context.Context, id, baseBranch string) (*Leftover, error) {
 	if err := checkID(id); err != nil {
 		return nil, err
 	}
@@ -491,17 +494,16 @@ func (g *Git) RemoveUnrecorded(ctx context.Context, id, baseBranch, baseSHA stri
 		return g.leftover(ctx, worktreeDir, "", worktreeDir+" exists but branch "+branch+" does not")
 	}
 
-	if baseSHA == "" {
-		unusable := strings.TrimSpace(baseBranch) == "" || strings.HasPrefix(baseBranch, "-")
-		if !unusable {
-			baseSHA, err = runGit(ctx, g.repoRoot, "rev-parse", "--verify", "--quiet", baseBranch+"^{commit}")
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+	var baseSHA string
+	unusable := strings.TrimSpace(baseBranch) == "" || strings.HasPrefix(baseBranch, "-")
+	if !unusable {
+		baseSHA, err = runGit(ctx, g.repoRoot, "rev-parse", "--verify", "--quiet", baseBranch+"^{commit}")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		if unusable || err != nil {
-			return g.leftover(ctx, worktreeDir, branch, fmt.Sprintf("branch %s exists and base branch %q does not resolve to a commit, so whether it holds work is unknown", branch, baseBranch))
-		}
+	}
+	if unusable || err != nil {
+		return g.leftover(ctx, worktreeDir, branch, fmt.Sprintf("branch %s exists and base branch %q does not resolve to a commit, so whether it holds work is unknown", branch, baseBranch))
 	}
 	present, why, err := g.inspect(ctx, worktreeDir, ref, tip, baseSHA)
 	switch {
@@ -525,23 +527,40 @@ func (g *Git) RemoveUnrecorded(ctx context.Context, id, baseBranch, baseSHA stri
 }
 
 // leftover describes what is at worktreeDir and, when branch is not empty,
-// that branch, with the commands that delete them.
+// that branch, with the commands that delete them. git refuses to delete a
+// branch while any checkout holds it, so the commands first free it from a
+// checkout elsewhere too.
 func (g *Git) leftover(ctx context.Context, worktreeDir, branch, why string) (*Leftover, error) {
-	registered, err := g.registered(ctx, worktreeDir)
+	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
+	worktrees := parseWorktrees(list)
 	gitCmd := "git -C " + shellQuote(g.repoRoot) + " "
-	left := &Leftover{Why: why}
 	// A second --force removes a locked checkout too.
+	removeCmd := func(dir string) string { return gitCmd + "worktree remove --force --force " + shellQuote(dir) }
+	left := &Leftover{Why: why}
+
+	registered := slices.ContainsFunc(worktrees, func(wt linkedWorktree) bool { return samePath(wt.path, worktreeDir) })
 	if _, statErr := os.Lstat(worktreeDir); registered {
-		left.Commands = append(left.Commands, gitCmd+"worktree remove --force --force "+shellQuote(worktreeDir))
+		left.Commands = append(left.Commands, removeCmd(worktreeDir))
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		left.Commands = append(left.Commands, "rm -rf "+shellQuote(worktreeDir))
 	}
-	if branch != "" {
-		left.Commands = append(left.Commands, gitCmd+"branch -D "+shellQuote(branch))
+	if branch == "" {
+		return left, nil
 	}
+	for i, wt := range worktrees {
+		switch {
+		case wt.branch != "refs/heads/"+branch || samePath(wt.path, worktreeDir):
+		case i == 0:
+			// git lists the main checkout first, and cannot remove it.
+			left.Commands = append(left.Commands, "git -C "+shellQuote(wt.path)+" switch --detach")
+		default:
+			left.Commands = append(left.Commands, removeCmd(wt.path))
+		}
+	}
+	left.Commands = append(left.Commands, gitCmd+"branch -D "+shellQuote(branch))
 	return left, nil
 }
 
