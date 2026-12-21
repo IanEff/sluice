@@ -120,8 +120,8 @@ func TestLiveCLIInvoke_RedactsSplitAndNestedSecrets(t *testing.T) {
 		script string
 		want   keptOutput
 	}{
-		// The pause lets the first half reach the capture before the second
-		// is written.
+		// The pause sends the key as two separate writes; it must still be
+		// blanked whole, which matters once output is saved as it streams.
 		"Invoke when a key is printed in two writes blanks the joined key": {
 			vendor: "codex",
 			env:    map[string]string{"OPENAI_API_KEY": fixtureOpenAIKey},
@@ -198,8 +198,9 @@ func TestLiveCLIInvoke_RedactsClaudeStream(t *testing.T) {
 }
 
 // stagedCodexLogin is shaped like the auth.json "codex login" writes for a
-// ChatGPT account; refreshedCodexLogin is the same account after codex
-// rotated its access and refresh tokens.
+// ChatGPT account, plus organization_id (23 bytes) and project_id (24 bytes)
+// on either side of the login-file threshold; refreshedCodexLogin is the same
+// account after codex rotated its access and refresh tokens.
 const (
 	stagedCodexLogin = `{
   "OPENAI_API_KEY": null,
@@ -209,6 +210,8 @@ const (
     "id_token": "eyJhbGciOiJSUzI1NiJ9.fixture-id-token.sig",
     "access_token": "eyJhbGciOiJSUzI1NiJ9.fixture-access-old.sig",
     "refresh_token": "rt_fixture-refresh-token-old-0001",
+    "organization_id": "org-fixture-kept-23byte",
+    "project_id": "proj-fixture-blanked-24b",
     "account_id": "acct-1"
   }
 }`
@@ -223,7 +226,7 @@ func TestLiveCLIInvoke_RedactsStagedCodexLogin(t *testing.T) {
 		script string
 		want   keptOutput
 	}{
-		"Invoke when a confined codex turn prints its staged login blanks every string of 24 bytes or more and keeps shorter ones": {
+		"Invoke when a confined codex turn prints its staged login blanks every string of 24 bytes or more and keeps a 23-byte one": {
 			script: `cat "$CODEX_HOME/auth.json"`,
 			want: keptOutput{Stdout: `{
   "OPENAI_API_KEY": null,
@@ -233,6 +236,8 @@ func TestLiveCLIInvoke_RedactsStagedCodexLogin(t *testing.T) {
     "id_token": "[redacted]",
     "access_token": "[redacted]",
     "refresh_token": "[redacted]",
+    "organization_id": "org-fixture-kept-23byte",
+    "project_id": "[redacted]",
     "account_id": "acct-1"
   }
 }`},
