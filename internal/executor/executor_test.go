@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -510,4 +511,99 @@ func sortedLines(s string) string {
 	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
 	slices.Sort(lines)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// A lock on the held file must outlive the caller's own descriptor for as long
+// as the command runs, and end with it.
+func TestHostHolding(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]executor.Mode{
+		"Holding when the command runs unconfined keeps the file locked until it exits": executor.Unconfined,
+		"Holding when the command runs confined keeps the file locked until it exits":   executor.Confined,
+	}
+
+	for name, mode := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var sb *sandbox.Sandbox
+			if mode == executor.Confined {
+				sb = requireSandbox(t)
+			}
+			dir := t.TempDir()
+			lockPath, gate := filepath.Join(dir, "lock"), filepath.Join(dir, "gate")
+			if err := syscall.Mkfifo(gate, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			held := openLock(t, lockPath)
+			if err := flock(held, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan executor.Outcome, 1)
+			go func() {
+				done <- newHost(t, sb).Holding(held).Run(t.Context(), executor.Request{
+					Mode: mode,
+					Argv: []string{"/bin/sh", "-c", `read -r line <"$1" || true`, "sh", gate},
+					Dir:  dir,
+					Env:  []string{hostPath},
+				})
+			}()
+			// Opening a FIFO to write blocks until the command opens it to read,
+			// and closing it lets the command finish.
+			release, err := os.OpenFile(gate, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			letGo(t, held)
+			contender := openLock(t, lockPath)
+			if err := flock(contender, syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+				t.Errorf("flock while the command runs: err = %v, want EWOULDBLOCK", err)
+			}
+			if err := release.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if out := <-done; out.Phase != executor.Exited || out.ExitCode != 0 {
+				t.Fatalf("Run() = %s/%d %s, want exited 0", out.Phase, out.ExitCode, out.Reason)
+			}
+			if err := flock(contender, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Errorf("flock after the command exited: err = %v, want the lock free", err)
+			}
+		})
+	}
+}
+
+// letGo drops this process's hold on f, as sluice's death would, without
+// closing f: the executor may still be reading it.
+func letGo(t *testing.T, f *os.File) {
+	t.Helper()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Dup2(int(null.Fd()), int(f.Fd())); err != nil {
+		t.Fatal(err)
+	}
+	if err := null.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openLock(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Log(err)
+		}
+	})
+	return f
+}
+
+func flock(f *os.File, how int) error {
+	return syscall.Flock(int(f.Fd()), how)
 }

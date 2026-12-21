@@ -280,7 +280,7 @@ binary = %[1]q
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	eng, err := newEngine(ws, st, &out)
+	eng, err := newEngine(ws, st, &out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func (f interrupted) failSaveOf(t *testing.T, command string) {
 	t.Helper()
 	runs := filepath.Join(f.repo, ".git", "sluice", "runs")
 	// The lock file must exist before the directory stops accepting new files.
-	release, err := store.New(runs).Lock("job")
+	_, release, err := store.New(runs).Lock("job")
 	if err != nil {
 		t.Fatal(err)
 	}

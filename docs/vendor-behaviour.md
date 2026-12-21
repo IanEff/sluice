@@ -53,6 +53,20 @@ Not checked against a real ChatGPT login. `codex` 0.178.0-alpha.5 calls `-c` dep
 
 Each CLI runs under Seatbelt with the network limited to loopback, the operator's home hidden, a scratch `HOME` and fake keys. A CLI not on `PATH` is skipped; `SLUICE_ADAPTER_CLAUDE_BINARY` and `SLUICE_ADAPTER_CODEX_BINARY` name another one. CI does not run these tests. They skip on Linux, where `bwrap` can only cut the network by cutting off the fake API too. An unconfined `codex` turn's own sandbox cannot start inside the test's, so only its command line and config loading are checked. There is no `agy` test while its adapter cannot complete a turn.
 
+## The inherited run lock
+
+Every agent process inherits the descriptor of the run lock ([design.md §3](design.md#3-run-lifecycle)), so which processes keep it decides what a killed `sluice` leaves locked. Observed with `claude` 2.1.353 and `codex` 0.178.0-alpha.5 on macOS, confined, against the fake API, with `lsof` on the lock file while the shell tool was blocked (`TestAdapterTurn_HeldLock` repeats it and logs the process list):
+
+| Process | Holds the lock |
+|---|---|
+| `claude` | Yes |
+| `claude`'s shell tool command | No |
+| `codex` | Yes |
+| `codex-code-mode-host`, started by `codex` | Yes |
+| `codex`'s shell tool command | No |
+
+Each shell tool command ran in its own process group, which the group kill in `internal/executor` does not reach. With both output pipes broken while a shell tool ran, as when `sluice` dies, `claude` carried on: it finished the command, ran the next one and exited `0`, holding the lock throughout. `codex` exited `101` at its next write. `bwrap` and Linux are not observed.
+
 ## What is left
 
 | Work | Issue |

@@ -9,46 +9,52 @@ import (
 	"syscall"
 )
 
-// ErrRunLocked reports that another sluice process holds a run's lock.
-var ErrRunLocked = errors.New("run is in use by another sluice process")
+// ErrRunLocked reports that a run's lock is held: by another sluice process,
+// or by an agent process that one left running.
+var ErrRunLocked = errors.New("run is locked by another sluice process or by an agent process one left running")
 
-// Lock takes the exclusive lock on run id, held in <root>/<id>/run.lock for
-// as long as the returned release function has not been called or the
-// process lives. The operating system drops the lock when the process dies,
-// so a held lock means a live worker and a free lock on a run still in a
-// working stage means the worker died. It fails with [ErrRunLocked] without
-// waiting when another process holds the lock, and wraps
+// Lock takes the exclusive lock on run id, held on <root>/<id>/run.lock. held
+// is the open, read-only lock file: a process that inherits its descriptor
+// keeps the run locked until it exits or closes it, even after release or the
+// death of this process. release closes held. The operating system drops the
+// lock once no process holds the descriptor, so a free lock on a run still in a
+// working stage means neither the sluice that worked on it nor an agent that
+// inherited the lock from it is still running. Lock fails with [ErrRunLocked]
+// without waiting when the lock is held, and wraps
 // [orchestrator.ErrInvalidTask] for an id [Store.Save] would refuse. The lock
 // file stays on disk; a directory holding only it is not a run.
-func (s *Store) Lock(id string) (release func(), err error) {
+func (s *Store) Lock(id string) (held *os.File, release func(), err error) {
 	if err := validateID(id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir := filepath.Join(s.rootDir, id)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "run.lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: path is under the store root and id is validated
+	path := filepath.Join(dir, "run.lock")
+	// Read-only, because an agent inherits this descriptor and its sandbox does
+	// not check writes through a file opened outside it. flock needs no more.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600) //nolint:gosec // G304: path is under the store root and id is validated
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // G115: file descriptors fit in int
 		closeErr := f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("run %q: %w", id, ErrRunLocked)
+			return nil, nil, fmt.Errorf("run %q: %w; wait for it to finish or stop it, then retry (`lsof %q` lists the processes holding the lock)", id, ErrRunLocked, path)
 		}
-		return nil, errors.Join(err, closeErr)
+		return nil, nil, errors.Join(err, closeErr)
 	}
-	return func() {
+	return f, func() {
 		if err := f.Close(); err != nil {
 			slog.Warn("release run lock", "run", id, "err", err)
 		}
 	}, nil
 }
 
-// InUse reports whether another process currently holds run id's lock.
+// InUse reports whether run id's lock is currently held.
 func (s *Store) InUse(id string) bool {
-	release, err := s.Lock(id)
+	_, release, err := s.Lock(id)
 	if err != nil {
 		return errors.Is(err, ErrRunLocked)
 	}
