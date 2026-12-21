@@ -32,10 +32,10 @@ stateDiagram-v2
     verifying --> halted_code : Command failed at Attempt == MaxAttempts
     verifying --> halted_infra : A command could not start: sandbox setup failed,<br/>binary missing inside the sandbox (LastStage = verifying)
 
-    reviewing --> needs_human : Verdict == approve AND 0 kept blocking findings<br/>(occupies 1 backpressure slot, Exit 0)
-    reviewing --> writing : Verdict == revise with >=1 kept blocking finding<br/>AND Attempt < MaxAttempts (Attempt++)
+    reviewing --> needs_human : Verdict == approve AND access == sufficient<br/>AND 0 kept blocking findings<br/>(occupies 1 backpressure slot, Exit 0)
+    reviewing --> writing : Verdict == revise with >=1 kept blocking finding<br/>AND access == sufficient AND Attempt < MaxAttempts (Attempt++)
     reviewing --> halted_code : Reviewer mutated any file (ReviewerMask violation)<br/>OR blocking finding at Attempt == MaxAttempts
-    reviewing --> halted_infra : Reviewer crash / timeout / invalid JSON /<br/>revise with 0 surviving citations after os.OpenRoot check<br/>(LastStage = reviewing)
+    reviewing --> halted_infra : Reviewer crash / timeout / invalid JSON /<br/>revise with 0 surviving citations after os.OpenRoot check /<br/>access == insufficient, whatever the verdict<br/>(LastStage = reviewing)
 
     state "halted (HaltKind = code → Exit 1)" as halted_code
     state "halted (HaltKind = infra → Exit 2)" as halted_infra
@@ -108,7 +108,7 @@ sequenceDiagram
 
         CLI->>R: Invoke(stdin=ReviewerPrompt baseSHA..sha2, ReviewerMask)
         R->>WS: Reads git diff & full worktree files
-        R-->>CLI: stdout JSON {verdict: "approve", findings: [line 5 valid, line 99 bogus]}
+        R-->>CLI: stdout JSON {verdict: "approve", access: "sufficient", findings: [line 5 valid, line 99 bogus]}
         CLI->>WS: FinalizeTurn(ReviewerMask, "") -> confirms 0 files mutated
         CLI->>CLI: ParseReviewVerdict(stdout) -> strict JSON & contradictory-verdict check
         CLI->>WS: VerifyFindings(os.OpenRoot, findings)

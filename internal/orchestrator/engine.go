@@ -663,6 +663,10 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		DurationMS: out.DurationMS,
 	}
 
+	if raw.Access != AccessSufficient {
+		return halt(r, StatusReviewing, HaltInfra, HaltInconclusive, inconclusiveReason(r.ID, raw))
+	}
+
 	blockingKept := 0
 	for _, f := range kept {
 		if f.Blocking {
@@ -678,6 +682,17 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		return nil
 	}
 	return spendAttempt(r, StatusReviewing, "reviewer vetoed after max_attempts")
+}
+
+// inconclusiveReason tells the operator why the review of run id did not count
+// and what to do, quoting the gaps the reviewer listed.
+func inconclusiveReason(id string, raw RawReview) string {
+	reason := fmt.Sprintf("reviewer said it could not see what it needed (the diff or callers), so its %q does not count; "+
+		"check the reviewer transcript, restore that access, then `sluice resume %s` to pay for another review", raw.Verdict, id)
+	if len(raw.NotChecked) > 0 {
+		reason += "; reviewer did not check: " + strings.Join(raw.NotChecked, "; ")
+	}
+	return reason
 }
 
 // PrepareResume resets a halted [Run] back to the stage where it stopped so

@@ -786,6 +786,7 @@ var haltCauses = map[orchestrator.HaltCategory]string{
 	orchestrator.HaltNotStarted:   "a command never ran, so the code was not evaluated; fix the environment",
 	orchestrator.HaltAgentFailed:  "an agent CLI ran and failed",
 	orchestrator.HaltBadVerdict:   "the reviewer's output was not a usable verdict",
+	orchestrator.HaltInconclusive: "the reviewer could not see what it needed, so the code was not judged; fix its access, then resume",
 	orchestrator.HaltScope:        "a turn changed paths outside its FileMask",
 	orchestrator.HaltNoChange:     "the writer made no change",
 	orchestrator.HaltBudget:       "max_attempts is used up",

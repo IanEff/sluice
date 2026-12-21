@@ -37,20 +37,21 @@ const (
 type HaltCategory string
 
 const (
-	HaltWorkspace    HaltCategory = "workspace"       // a git or worktree operation failed
-	HaltPrerequisite HaltCategory = "prerequisite"    // no process was started: a missing login, executable or sandbox, or invalid config
-	HaltSetup        HaltCategory = "setup"           // no process was started: sluice could not prepare its environment
-	HaltRefused      HaltCategory = "edit_refused"    // the writer changed nothing and its CLI refused at least one of its edits
-	HaltNotStarted   HaltCategory = "not_started"     // a process was attempted but the command itself never ran
-	HaltAgentFailed  HaltCategory = "agent_failed"    // an agent CLI ran and exited non-zero or was killed
-	HaltBadVerdict   HaltCategory = "invalid_verdict" // the reviewer's output was not a usable verdict
-	HaltScope        HaltCategory = "scope"           // a turn changed paths outside its FileMask
-	HaltNoChange     HaltCategory = "no_change"       // a writer turn left the checkpoint unchanged
-	HaltBaselineRed  HaltCategory = "baseline_red"    // the checks already fail on the unmodified base and the task did not allow that
-	HaltBaselineNone HaltCategory = "baseline_none"   // the checks could not run on the unmodified base, so nothing was learned
-	HaltBudget       HaltCategory = "budget"          // [Config.MaxAttempts] was used up
-	HaltCanceled     HaltCategory = "canceled"        // the operator interrupted sluice (Ctrl-C, SIGTERM, SIGHUP) while the stage ran
-	HaltInterrupted  HaltCategory = "interrupted"     // sluice died mid-stage (killed or crashed) and nothing recorded how far it got; set on resume
+	HaltWorkspace    HaltCategory = "workspace"           // a git or worktree operation failed
+	HaltPrerequisite HaltCategory = "prerequisite"        // no process was started: a missing login, executable or sandbox, or invalid config
+	HaltSetup        HaltCategory = "setup"               // no process was started: sluice could not prepare its environment
+	HaltRefused      HaltCategory = "edit_refused"        // the writer changed nothing and its CLI refused at least one of its edits
+	HaltNotStarted   HaltCategory = "not_started"         // a process was attempted but the command itself never ran
+	HaltAgentFailed  HaltCategory = "agent_failed"        // an agent CLI ran and exited non-zero or was killed
+	HaltBadVerdict   HaltCategory = "invalid_verdict"     // the reviewer's output was not a usable verdict
+	HaltInconclusive HaltCategory = "inconclusive_review" // the reviewer declared [AccessInsufficient], so the code was not judged
+	HaltScope        HaltCategory = "scope"               // a turn changed paths outside its FileMask
+	HaltNoChange     HaltCategory = "no_change"           // a writer turn left the checkpoint unchanged
+	HaltBaselineRed  HaltCategory = "baseline_red"        // the checks already fail on the unmodified base and the task did not allow that
+	HaltBaselineNone HaltCategory = "baseline_none"       // the checks could not run on the unmodified base, so nothing was learned
+	HaltBudget       HaltCategory = "budget"              // [Config.MaxAttempts] was used up
+	HaltCanceled     HaltCategory = "canceled"            // the operator interrupted sluice (Ctrl-C, SIGTERM, SIGHUP) while the stage ran
+	HaltInterrupted  HaltCategory = "interrupted"         // sluice died mid-stage (killed or crashed) and nothing recorded how far it got; set on resume
 )
 
 // ExecOutcome is how a process sluice started for a turn or check ended.
