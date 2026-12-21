@@ -686,10 +686,15 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 //
 // It refuses, leaving r unchanged, a run that is not halted and — wrapping
 // [ErrResumeRefused] — a [HaltCode] halt: resuming grants no new work after a
-// spent budget, a scope violation, or a writer that changed nothing.
+// spent budget, a scope violation, or a writer that changed nothing. It also
+// refuses, wrapping [ErrVendorUnsupported] too, a run that names a vendor this
+// version does not run.
 func (e *Engine) PrepareResume(r *Run) error {
 	if r.Status != StatusHalted {
 		return fmt.Errorf("run %q has status %q, must be %q to resume", r.ID, r.Status, StatusHalted)
+	}
+	if err := supportedVendors(r); err != nil {
+		return err
 	}
 	if r.HaltKind == HaltCode {
 		var why string
@@ -730,9 +735,13 @@ func (e *Engine) PrepareResume(r *Run) error {
 // recorded in [Run.PriorHalts] because a paid turn the dead process started may
 // have left no trace. A review is the exception: whether it completed is
 // unknown, so the run halts as [HaltInterrupted] and only a later
-// [Engine.PrepareResume] pays for another. It refuses any other status without
+// [Engine.PrepareResume] pays for another. It refuses any other status, and a
+// run naming an unsupported vendor as [Engine.PrepareResume] does, without
 // changing r.
 func (e *Engine) RecoverInterrupted(r *Run) error {
+	if err := supportedVendors(r); err != nil {
+		return err
+	}
 	switch r.Status {
 	case StatusQueued, StatusBaselining, StatusWriting, StatusVerifying:
 	case StatusReviewing:
@@ -752,5 +761,15 @@ func (e *Engine) RecoverInterrupted(r *Run) error {
 		halted.Attempt = &att
 	}
 	r.PriorHalts = append(r.PriorHalts, halted)
+	return nil
+}
+
+// supportedVendors refuses a stored run that names a vendor new runs may not.
+func supportedVendors(r *Run) error {
+	for _, err := range []error{r.Config.Writer.Validate("writer"), r.Config.Reviewer.Validate("reviewer")} {
+		if errors.Is(err, ErrVendorUnsupported) {
+			return fmt.Errorf("%w: run %q cannot continue; drop it and start a new run: %w", ErrResumeRefused, r.ID, err)
+		}
+	}
 	return nil
 }
