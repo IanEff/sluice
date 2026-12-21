@@ -31,6 +31,23 @@ const (
 	lockPoll = 20 * time.Millisecond
 )
 
+// hookEvents is every hook event githooks(5) documents. Every git command Git
+// runs passes hook.<event>.enabled=false for each, which per git-hook(1) stops
+// hooks defined in config with hook.<name>.command and the hooks directory
+// alike from firing for that event. Git before 2.55 ignores the key;
+// core.hooksPath=/dev/null covers the hooks directory there, and git 2.54, the
+// one release with config hooks and no per-event switch, still runs them.
+var hookEvents = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch",
+	"pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+	"pre-rebase", "post-checkout", "post-merge", "pre-push",
+	"pre-receive", "update", "proc-receive", "post-receive", "post-update",
+	"reference-transaction", "receive-report", "push-to-checkout",
+	"pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
+	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+	"post-index-change",
+}
+
 // Git manages linked git worktrees outside the repository's .git directory,
 // satisfying [orchestrator.Workspace]. Worktrees live under
 // $XDG_STATE_HOME/sluice/worktrees/<repo-key>/<id> (or
@@ -38,8 +55,10 @@ const (
 // unset or relative) — coding-agent CLIs treat .git ancestors as git internals
 // and refuse edits inside them. Git never places a worktree under a .git path
 // component and never lets changes outside a turn's [orchestrator.FileMask]
-// survive [Git.FinalizeTurn]. None of its git commands runs a repository hook
-// or fsmonitor command; checkout filters still run.
+// survive [Git.FinalizeTurn]. None of its git commands runs an fsmonitor
+// command or a repository hook from the hooks directory, nor, except on git
+// 2.54, a hook defined in config with hook.<name>.command (see [hookEvents]);
+// checkout filters still run.
 type Git struct {
 	repoRoot  string // absolute top-level checkout path
 	commonDir string // absolute shared .git directory
@@ -623,8 +642,15 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 func runGitRaw(ctx context.Context, dir string, args ...string) (string, error) {
 	// Command-line config outranks the repository's, so no hook or fsmonitor
-	// command it names can run.
-	fullArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", dir}, args...)
+	// command it names can run: core.hooksPath empties the hooks directory and
+	// hook.<event>.enabled turns off the hooks defined in config.
+	fullArgs := make([]string, 0, 6+2*len(hookEvents)+len(args))
+	fullArgs = append(fullArgs, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false")
+	for _, event := range hookEvents {
+		fullArgs = append(fullArgs, "-c", "hook."+event+".enabled=false")
+	}
+	fullArgs = append(fullArgs, "-C", dir)
+	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...) //nolint:gosec // G204: git invoked directly without a shell over validated repository paths
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
 
