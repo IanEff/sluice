@@ -18,7 +18,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -249,6 +251,156 @@ func TestAdapterTurn_PlantedProjectFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The run lock must still be held once sluice's own descriptor is gone, by the
+// vendor CLI itself and not only by the processes it starts. The log lists
+// every process of the turn and whether it holds the lock.
+func TestAdapterTurn_HeldLock(t *testing.T) {
+	for _, vendor := range []string{"claude", "codex"} {
+		name := "Invoke when a confined " + vendor + " writer outlives sluice's descriptor keeps the lock held"
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, vendor)
+			gate := filepath.Join(h.exec.root, "gate")
+			if err := syscall.Mkfifo(gate, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			api := newFakeAPI(t, step{shell: "read -r line < " + gate})
+			h.exec.confined, h.exec.apiURL = true, api.URL
+			lockPath := filepath.Join(h.exec.root, "run.lock")
+			held := openLock(t, lockPath)
+			if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			h.exec.host = h.exec.host.Holding(held)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				// A turn that ends without opening the FIFO must not leave the
+				// test blocked on its own open.
+				defer unblockWriteOpen(t, gate)
+				h.invoke(t, orchestrator.RoleWriter)
+			}()
+			// Blocks until the CLI's shell tool opens the FIFO to read.
+			release, err := os.OpenFile(gate, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holders := lockHolders(t, lockPath)
+			t.Logf("processes of the turn:\n%s", describeTurn(t, holders))
+			if err := held.Close(); err != nil {
+				t.Fatal(err)
+			}
+			contender := openLock(t, lockPath)
+			if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+				t.Errorf("flock while the CLI runs: err = %v, want EWOULDBLOCK", err)
+			}
+			// sandbox-exec and the trampoline both exec, so the CLI is the
+			// process this test started.
+			if !slices.ContainsFunc(holders, func(p process) bool { return p.parent == os.Getpid() }) {
+				t.Errorf("the CLI itself does not hold the lock; holders: %+v", holders)
+			}
+			if err := release.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Errorf("flock after the turn: err = %v, want the lock free; holders: %+v", err, lockHolders(t, lockPath))
+			}
+		})
+	}
+}
+
+// unblockWriteOpen opens the FIFO to read without blocking, which releases a
+// pending open to write.
+func unblockWriteOpen(t *testing.T, path string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if err := f.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+type process struct {
+	pid, parent int
+}
+
+func openLock(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Log(err)
+		}
+	})
+	return f
+}
+
+// lockHolders lists the processes other than this one that have path open.
+func lockHolders(t *testing.T, path string) []process {
+	t.Helper()
+	// lsof exits 1 when nothing has the file open.
+	out, err := exec.CommandContext(t.Context(), "lsof", "-FpR", path).Output()
+	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
+		t.Fatal(err)
+	}
+	var all []process
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSpace(line)
+		if len(line) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(line[1:])
+		if err != nil {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			all = append(all, process{pid: n})
+		case 'R':
+			all[len(all)-1].parent = n
+		}
+	}
+	return slices.DeleteFunc(all, func(p process) bool { return p.pid == os.Getpid() })
+}
+
+// describeTurn renders every descendant of this process, marking the holders.
+func describeTurn(t *testing.T, holders []process) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := map[int]bool{os.Getpid(): true}
+	var b strings.Builder
+	// A child's pid can be lower than its parent's after wraparound, so walk
+	// until nothing is added.
+	for added := true; added; {
+		added = false
+		for line := range strings.Lines(string(out)) {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			pid, err1 := strconv.Atoi(fields[0])
+			parent, err2 := strconv.Atoi(fields[1])
+			command := strings.Join(fields[2:], " ")
+			if err1 != nil || err2 != nil || mine[pid] || !mine[parent] || fields[2] == "ps" {
+				continue
+			}
+			mine[pid], added = true, true
+			holds := slices.ContainsFunc(holders, func(p process) bool { return p.pid == pid })
+			fmt.Fprintf(&b, "  pid=%d ppid=%d holds=%t %.160s\n", pid, parent, holds, command)
+		}
+	}
+	return b.String()
 }
 
 const (
