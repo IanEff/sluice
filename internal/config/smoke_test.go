@@ -231,6 +231,44 @@ func TestSmokeSetup_RerunResetsDirectory(t *testing.T) {
 	}
 }
 
+func TestSmokeSetup_RerunSparesEnclosingRepositoryWorktrees(t *testing.T) {
+	t.Parallel()
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitOutput(t, outer, "init", "-q", "-b", "main")
+	gitOutput(t, outer, "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false",
+		"commit", "-q", "--allow-empty", "-m", "outer")
+	linkedParent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(linkedParent, "outer-linked")
+	gitOutput(t, outer, "worktree", "add", "-q", "-b", "outer-linked", linked)
+
+	root := filepath.Join(outer, "smoke")
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	bins := fakeBins(t)
+	runSetupScript(t, root, bins)
+	// An interrupted setup can leave a round whose repo/.git is not a valid
+	// git directory; git then resolves repo/ to the enclosing repository.
+	if err := os.MkdirAll(filepath.Join(root, "stray", "repo", ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	runSetupScript(t, root, bins)
+
+	if _, err := os.Stat(linked); err != nil {
+		t.Errorf("stat enclosing repository's linked worktree after rerun: %v", err)
+	}
+	if got := gitOutput(t, outer, "worktree", "list", "--porcelain"); !strings.Contains(got, "worktree "+linked) {
+		t.Errorf("enclosing repository's worktree list after rerun lacks %s:\n%s", linked, got)
+	}
+}
+
 func TestSmokeSetup_RefusesUnmarkedDirectory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -77,9 +77,19 @@ smoke_reset_round() {
 	rm -rf "$1"
 }
 
-# smoke_remove_worktrees REPO removes every linked worktree of REPO.
+# smoke_remove_worktrees REPO removes every linked worktree of REPO, and does
+# nothing to a REPO that is not the top level of a git repository.
 smoke_remove_worktrees() {
-	[ -d "$1/.git" ] || return 0
+	[ -d "$1" ] || return 0
+	# git resolves a directory that is not a repository's top level (a plain
+	# directory, or one whose .git an interrupted setup left invalid) to the
+	# nearest enclosing repository, whose worktrees are not ours to remove.
+	smoke_top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || smoke_top=""
+	smoke_dir="$(CDPATH='' cd -- "$1" && pwd -P)"
+	if [ -z "$smoke_top" ] || [ "$(CDPATH='' cd -- "$smoke_top" && pwd -P)" != "$smoke_dir" ]; then
+		printf 'warning: %s is not a git repository of its own; leaving any worktrees alone\n' "$1" >&2
+		return 0
+	fi
 	git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' | sed 1d |
 		while IFS= read -r wt; do
 			if git -C "$1" worktree remove --force --force "$wt"; then
