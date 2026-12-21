@@ -7,8 +7,34 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/ianeff/sluice/internal/orchestrator"
+	"github.com/ianeff/sluice/internal/workspace"
 )
+
+// githooksEvents is every hook event githooks(5) documents, in its order.
+var githooksEvents = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch",
+	"pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+	"pre-rebase", "post-checkout", "post-merge", "pre-push",
+	"pre-receive", "update", "proc-receive", "post-receive", "post-update",
+	"reference-transaction", "receive-report", "push-to-checkout",
+	"pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
+	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+	"post-index-change",
+}
+
+func TestGitHookEvents(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Git commands when run by sluice disable every hook event githooks(5) documents", func(t *testing.T) {
+		t.Parallel()
+		if diff := cmp.Diff(githooksEvents, workspace.HookEventsForTest()); diff != "" {
+			t.Errorf("disabled hook events (-want +got):\n%s", diff)
+		}
+	})
+}
 
 func TestGitRepositoryHooks_Success(t *testing.T) {
 	t.Parallel()
@@ -71,10 +97,7 @@ func TestGitConfigHooks_Success(t *testing.T) {
 		repoDir, ws, _ := initRepo(t)
 		ran := filepath.Join(t.TempDir(), "ran")
 		gitRun(t, repoDir, "config", "hook.sluice-test.command", "echo config-hook >>'"+ran+"'")
-		for _, event := range []string{
-			"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
-			"post-checkout", "post-index-change", "reference-transaction", "pre-auto-gc",
-		} {
+		for _, event := range githooksEvents {
 			gitRun(t, repoDir, "config", "--add", "hook.sluice-test.event", event)
 		}
 		// Git before 2.54 has no config hooks and cannot find this one; on
