@@ -46,9 +46,10 @@ allow_red_base = true
 
 		// The binary detects the sandbox the same way this process does, so a
 		// host without one (or a test run nested inside one) gets the note.
-		wantNotChecked := "Not checked: missing steering file: docs/missing-notes.md; live vendor API"
+		// The order of the notes depends on which step first recorded each.
+		notes := []string{"Not checked: ", "missing steering file: docs/missing-notes.md", "live vendor API"}
 		if !sandbox.Detect().Available() {
-			wantNotChecked = "Not checked: missing steering file: docs/missing-notes.md; " + verify.UnconfinedNote + "; live vendor API"
+			notes = append(notes, verify.UnconfinedNote)
 		}
 		code, stdout, stderr = execSluice(t, binPath, "status", "fix-add", "-repo", repoDir)
 		if code != 0 {
@@ -59,8 +60,13 @@ allow_red_base = true
 			"verify:     red",
 			"verify:     green",
 			"(1 kept, 1 dropped)",
-			wantNotChecked,
 		} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("sluice status stdout missing %q:\n%s", want, stdout)
+			}
+		}
+
+		for _, want := range notes {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("sluice status stdout missing %q:\n%s", want, stdout)
 			}
