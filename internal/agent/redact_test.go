@@ -153,6 +153,22 @@ func TestLiveCLIInvoke_RedactsSplitAndNestedSecrets(t *testing.T) {
 	}
 }
 
+// TestLiveCLIInvoke_LeaksKeyWrappedAcrossLines pins a known gap: redaction
+// matches each secret byte for byte, so a key a tool wrapped onto two lines
+// is saved in the clear.
+func TestLiveCLIInvoke_LeaksKeyWrappedAcrossLines(t *testing.T) {
+	t.Run("Invoke when a tool wraps a key across two lines keeps both pieces unredacted", func(t *testing.T) {
+		setupHost(t)
+		t.Setenv("OPENAI_API_KEY", fixtureOpenAIKey)
+
+		got := runUnconfined(t, "codex", `printf '%s\n' "$OPENAI_API_KEY" | fold -w 16`)
+		want := keptOutput{Stdout: "sk-proj-fixture-\nopenai-key\n"}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("kept output mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestLiveCLIInvoke_RedactsClaudeStream(t *testing.T) {
 	cases := map[string]struct {
 		result string
