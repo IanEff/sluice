@@ -231,6 +231,8 @@ func TestBuildReviewerPrompt(t *testing.T) {
 		"BuildReviewerPrompt includes steering doc path":       "AGENTS.md",
 		"BuildReviewerPrompt includes steering doc content":    "Fail closed on malformed verdicts.",
 		"BuildReviewerPrompt includes verdict JSON schema":     `"verdict":"approve|revise"`,
+		"BuildReviewerPrompt includes access JSON schema":      `"access":"sufficient|insufficient"`,
+		"BuildReviewerPrompt says when access is insufficient": "could not read all of the diff or a caller",
 		"BuildReviewerPrompt includes claim and blocking keys": `"claim":"...","blocking":true`,
 		"BuildReviewerPrompt includes not_checked JSON key":    `"not_checked"`,
 	}

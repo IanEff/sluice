@@ -30,7 +30,7 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
   printf 'attempt %s\n' "$SLUICE_ATTEMPT" > answer.txt
   exit 0
 fi
-printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `
 	// removesCheck deletes the committed check script, so a check that ran on
 	// the base cannot start after the writer's turn.
@@ -41,7 +41,7 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
   rm -f check.sh
   exit 0
 fi
-printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `
 	cases := map[string]struct {
 		verify     string
@@ -136,7 +136,7 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
   printf 'done\n' > answer.txt
   exit 0
 fi
-printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `)
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
@@ -176,7 +176,7 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
   printf 'changed\n' > answer.txt
   %s
 fi
-printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `
 	cases := map[string]struct {
 		verify     string

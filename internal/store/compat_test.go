@@ -469,7 +469,7 @@ func (v *greenVerifier) RunFloor(_ context.Context, spec orchestrator.VerifySpec
 type approvingReviewer struct{}
 
 func (approvingReviewer) Invoke(context.Context, orchestrator.TurnSpec) (orchestrator.TurnOutput, error) {
-	return orchestrator.TurnOutput{Stdout: `{"verdict":"approve","findings":[],"not_checked":[]}`}, nil
+	return orchestrator.TurnOutput{Stdout: `{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}`}, nil
 }
 
 // resumableWorkspace is a [orchestrator.Workspace] over an empty worktree

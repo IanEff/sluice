@@ -248,7 +248,7 @@ echo turn >>"%s/$SLUICE_ROLE.turns"
 if [ "$SLUICE_ROLE" = "writer" ]; then
   printf 'fixed\n' > answer.txt
 else
-  printf '{"verdict":"approve","findings":[],"not_checked":[]}\n'
+  printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 fi
 `, scratch))
 	writeText(t, filepath.Join(repo, "sluice.toml"), fmt.Sprintf(`

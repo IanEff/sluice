@@ -30,7 +30,7 @@ func (c scriptedChecker) VerifyFindings(_ context.Context, _ string, raw []orche
 	return kept, dropped, nil
 }
 
-const reviseJSON = `{"verdict":"revise","findings":[` +
+const reviseJSON = `{"verdict":"revise","access":"sufficient","findings":[` +
 	`{"path":"a.go","line":3,"quote":"q","claim":"c","blocking":true},` +
 	`{"path":"b.go","line":4,"quote":"q","claim":"c","blocking":false}],` +
 	`"not_checked":["benchmarks"]}`
@@ -48,7 +48,7 @@ func TestObserve(t *testing.T) {
 			out: orchestrator.TurnOutput{Stdout: reviseJSON},
 			want: reviewscore.Observation{
 				Review: orchestrator.RawReview{
-					Verdict: orchestrator.VerdictRevise, Findings: []orchestrator.Finding{kept, drop}, NotChecked: []string{"benchmarks"},
+					Verdict: orchestrator.VerdictRevise, Access: orchestrator.AccessSufficient, Findings: []orchestrator.Finding{kept, drop}, NotChecked: []string{"benchmarks"},
 				},
 				Kept:    []orchestrator.Finding{kept},
 				Dropped: []orchestrator.DroppedFinding{{Finding: drop, Reason: orchestrator.DropLineOOB}},

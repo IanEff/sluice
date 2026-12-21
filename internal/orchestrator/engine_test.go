@@ -40,7 +40,7 @@ func TestEngineOnStepTransitions(t *testing.T) {
 				{Green: true},
 			},
 			reviewOutputs: []string{
-				`{"verdict":"approve","findings":[],"not_checked":["network"]}`,
+				`{"verdict":"approve","access":"sufficient","findings":[],"not_checked":["network"]}`,
 			},
 			wantSteps: []stepSnapshot{
 				{Status: orchestrator.StatusQueued, Attempt: 0},
@@ -164,7 +164,7 @@ func TestEngineOnStepNilAndResume(t *testing.T) {
 	agents := &stubAgents{
 		reviewOutputs: []string{
 			"malformed reviewer output on first try",
-			`{"verdict":"approve","findings":[],"not_checked":[]}`,
+			`{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}`,
 		},
 	}
 
@@ -451,7 +451,7 @@ func TestEngineSandboxRequirement(t *testing.T) {
 			verifier := &stubVerifier{results: []orchestrator.VerifyResult{
 				{Green: true, NotChecked: []string{"verify-sandbox-note"}},
 			}}
-			agents := &stubAgents{reviewOutputs: []string{`{"verdict":"approve","findings":[],"not_checked":[]}`}}
+			agents := &stubAgents{reviewOutputs: []string{`{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}`}}
 			eng := &orchestrator.Engine{
 				Store:     newMemStore(),
 				Workspace: &stubWorkspace{files: fstest.MapFS{"AGENTS.md": {Data: []byte("# Rules\n")}}},

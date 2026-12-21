@@ -44,7 +44,7 @@ go test -race ./... && go vet ./...
 
 Exit codes: `0` (`needs_human` reached, or `status`/`land`/`drop`/`help` succeeded), `1` (verify, review or writer timeouts exhausted `max_attempts`, a writer turn that changed nothing and was refused no edit, or `FileMask` violation), `2` (usage/TOML error, backpressure full, unpinned model, missing kernel sandbox or vendor login, a verify command or agent CLI that could not start, a writer whose CLI refused its edits and that changed nothing, or reviewer/CLI infrastructure failure).
 
-A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
+A repair attempt is spent by a check that ran and failed, a writer or check that started and ran past `turn_timeout_sec`, or a reviewer `revise` with a blocking finding whose citation verifies. A reviewer must also say whether it could see the whole diff and the callers it needed; if it says it could not, the run halts as `inconclusive_review` with exit `2`, whatever the verdict, and no attempt is spent. Fix what the reviewer could not reach, then `sluice resume` pays for another review. An unconfined `claude` reviewer cannot run `git diff`, so expect it to halt this way. Everything starts through a trampoline in `internal/executor` that reports when it hands over to the command, so a sandbox that fails during setup halts with exit `2`; its exit status is never read as the check's.
 
 ## Before the writer runs
 

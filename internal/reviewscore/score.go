@@ -3,7 +3,6 @@ package reviewscore
 import (
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/ianeff/sluice/internal/orchestrator"
 )
@@ -18,24 +17,10 @@ const (
 	// StatusInvalid means the reviewer's output did not parse as a verdict.
 	// It is neither clean nor a miss.
 	StatusInvalid Status = "invalid"
-	// StatusInconclusive means the review did not run, or declared a gap in
-	// essential access. It is never a clean result.
+	// StatusInconclusive means the review did not run, or the reviewer
+	// declared [orchestrator.AccessInsufficient]. It is never a clean result.
 	StatusInconclusive Status = "inconclusive"
 )
-
-// Policy decides which declared gaps void a review.
-type Policy struct {
-	// EssentialGapMarkers are lowercase substrings; a declared gap that
-	// contains one means the reviewer lacked access it needed, and the
-	// result is [StatusInconclusive].
-	EssentialGapMarkers []string
-}
-
-// DefaultPolicy treats a gap that mentions the diff or callers as essential,
-// since a reviewer that could not read either cannot catch wiring defects.
-func DefaultPolicy() Policy {
-	return Policy{EssentialGapMarkers: []string{"diff", "caller"}}
-}
 
 // Detection pairs an expected defect with the kept finding that cited an
 // acceptable location for it.
@@ -71,13 +56,13 @@ type Result struct {
 }
 
 // Score judges one observation against fx. An observation with
-// [Observation.Unavailable] set, an essential declared gap under p, or an
-// invalid response never yields detections, misses or false positives; the
+// [Observation.Unavailable] set, a verdict that did not declare
+// [orchestrator.AccessSufficient], or an invalid response never yields detections, misses or false positives; the
 // statuses [StatusInconclusive] and [StatusInvalid] keep them out of every
 // rate. A finding detects an expected defect when its path and line fall in
 // one of the defect's locations; wording is not compared, and one finding
 // detects at most one defect. Dropped findings never detect anything.
-func Score(fx Fixture, obs Observation, p Policy) Result {
+func Score(fx Fixture, obs Observation) Result {
 	res := Result{FixtureID: fx.ID, Kind: fx.Kind}
 
 	switch {
@@ -95,9 +80,9 @@ func Score(fx Fixture, obs Observation, p Policy) Result {
 	res.Gaps = slices.Clone(obs.Review.NotChecked)
 	res.Dropped = slices.Clone(obs.Dropped)
 
-	if gap, ok := essentialGap(obs.Review.NotChecked, p); ok {
+	if obs.Review.Access != orchestrator.AccessSufficient {
 		res.Status = StatusInconclusive
-		res.Reason = "declared gap in essential access: " + gap
+		res.Reason = "reviewer declared insufficient access"
 		return res
 	}
 	res.Status = StatusScored
@@ -129,18 +114,6 @@ func Score(fx Fixture, obs Observation, p Policy) Result {
 		}
 	}
 	return res
-}
-
-func essentialGap(gaps []string, p Policy) (string, bool) {
-	for _, g := range gaps {
-		lower := strings.ToLower(g)
-		for _, m := range p.EssentialGapMarkers {
-			if strings.Contains(lower, m) {
-				return g, true
-			}
-		}
-	}
-	return "", false
 }
 
 func locatesAny(locs []Location, f orchestrator.Finding) bool {

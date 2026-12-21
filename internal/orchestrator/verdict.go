@@ -17,6 +17,17 @@ const (
 	VerdictRevise  VerdictDecision = "revise"
 )
 
+// Access is the reviewer's own statement of whether it could see what it
+// needed to judge the change: the whole diff and the callers involved.
+type Access string
+
+const (
+	AccessSufficient Access = "sufficient"
+	// AccessInsufficient voids the verdict: [Engine] halts the run as
+	// [HaltInconclusive] whatever the [VerdictDecision].
+	AccessInsufficient Access = "insufficient"
+)
+
 type Finding struct {
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
@@ -26,9 +37,13 @@ type Finding struct {
 }
 
 type RawReview struct {
-	Verdict    VerdictDecision `json:"verdict"`
-	Findings   []Finding       `json:"findings"`
-	NotChecked []string        `json:"not_checked"`
+	Verdict VerdictDecision `json:"verdict"`
+	// Access is required; a verdict without it is invalid.
+	Access   Access    `json:"access"`
+	Findings []Finding `json:"findings"`
+	// NotChecked is the reviewer's free-text list of gaps. It is reported and
+	// never decides anything.
+	NotChecked []string `json:"not_checked"`
 }
 
 func ParseReviewVerdict(stdout string) (RawReview, error) {
@@ -91,6 +106,9 @@ func validateRawReview(raw RawReview) error {
 	if raw.Verdict != VerdictApprove && raw.Verdict != VerdictRevise {
 		return fmt.Errorf("unknown verdict %q", raw.Verdict)
 	}
+	if raw.Access != AccessSufficient && raw.Access != AccessInsufficient {
+		return fmt.Errorf("access must be %q or %q, got %q", AccessSufficient, AccessInsufficient, raw.Access)
+	}
 
 	blocking := 0
 	for i, f := range raw.Findings {
@@ -111,6 +129,10 @@ func validateRawReview(raw RawReview) error {
 		}
 	}
 
+	// A reviewer that could not see enough owes no consistent verdict.
+	if raw.Access == AccessInsufficient {
+		return nil
+	}
 	if raw.Verdict == VerdictApprove && blocking > 0 {
 		return errors.New("approve verdict cannot contain blocking findings")
 	}
