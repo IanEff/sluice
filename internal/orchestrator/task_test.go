@@ -34,9 +34,6 @@ func TestAgentPinValidate_Success(t *testing.T) {
 		"Validate when vendor is codex with pinned model returns nil": {
 			pin: orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5.2-codex"},
 		},
-		"Validate when vendor is agy with pinned model returns nil": {
-			pin: orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro-001"},
-		},
 		"Validate when vendor is fake with pinned model returns nil": {
 			pin: orchestrator.AgentPin{Vendor: "fake", Model: "fake-v1", Binary: "/tmp/fake-cli"},
 		},
@@ -84,7 +81,7 @@ func TestAgentPinValidate_Error(t *testing.T) {
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model has :latest suffix returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5:LATEST"},
+			pin:     orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5:LATEST"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias opus returns ErrUnpinnedModel": {
@@ -100,11 +97,11 @@ func TestAgentPinValidate_Error(t *testing.T) {
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias pro returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "pro"},
+			pin:     orchestrator.AgentPin{Vendor: "codex", Model: "pro"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias flash returns ErrUnpinnedModel": {
-			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "flash"},
+			pin:     orchestrator.AgentPin{Vendor: "codex", Model: "flash"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
 		"Validate when model is floating alias default returns ErrUnpinnedModel": {
@@ -115,6 +112,18 @@ func TestAgentPinValidate_Error(t *testing.T) {
 			pin:     orchestrator.AgentPin{Vendor: "codex", Model: "auto"},
 			wantErr: orchestrator.ErrUnpinnedModel,
 		},
+		"Validate when vendor is agy returns ErrVendorUnsupported": {
+			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro-001"},
+			wantErr: orchestrator.ErrVendorUnsupported,
+		},
+		"Validate when vendor is agy with unpinned model returns ErrVendorUnsupported": {
+			pin:     orchestrator.AgentPin{Vendor: " AGY ", Model: "pro"},
+			wantErr: orchestrator.ErrVendorUnsupported,
+		},
+		"Validate when vendor is agy returns ErrInvalidConfig": {
+			pin:     orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro-001"},
+			wantErr: orchestrator.ErrInvalidConfig,
+		},
 	}
 
 	for name, tc := range cases {
@@ -124,6 +133,18 @@ func TestAgentPinValidate_Error(t *testing.T) {
 				t.Errorf("AgentPin(%+v).Validate(%q) err = %v, want %v", tc.pin, "reviewer", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestAgentPinValidate_AgyMessage(t *testing.T) {
+	err := orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro-001"}.Validate("reviewer")
+	if err == nil {
+		t.Fatal("Validate(agy) = nil, want error")
+	}
+	for _, want := range []string{"reviewer", "agy", "not supported in this version", "claude", "codex", "fake"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate(agy) = %q, want it to contain %q", err, want)
+		}
 	}
 }
 

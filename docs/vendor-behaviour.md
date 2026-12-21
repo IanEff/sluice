@@ -1,6 +1,6 @@
 # What the vendor CLIs do with sluice's argv
 
-Probed 2026-12-19 against `main` at 11f7253. Vendor CLIs read config from the directory they run in, and a reviewer runs in the directory the writer just edited. `claude` turns now pass `--setting-sources user --strict-mcp-config`; what remains is listed under [What is left](#what-is-left). The `agy` adapter cannot complete a turn and is out of v0.1.
+Probed 2026-12-19 against `main` at 11f7253. Vendor CLIs read config from the directory they run in, and a reviewer runs in the directory the writer just edited. `claude` turns now pass `--setting-sources user --strict-mcp-config`; what remains is listed under [What is left](#what-is-left). The `agy` adapter cannot complete a turn and is out of v0.1: `sluice` refuses a config that names `agy` (exit 2), so the `agy` findings below are history, not a supported path.
 
 `codex` turns now pass `-c approval_policy="never"`, `-c project_doc_max_bytes=0` and an override marking the worktree untrusted. The findings describe the argv as it stood at 11f7253.
 

@@ -1,6 +1,6 @@
 # sluice
 
-Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, `agy`, or `fake`), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Parallel waves don't exist yet.
+Vendor-neutral coding-agent orchestrator in Go, mid-build. One `sluice run` drives one git worktree through a pinned writer CLI (`claude`, `codex`, or `fake`; `agy` is refused with exit 2 until its adapter works), a `verify` floor, and a read-only reviewer from a second vendor. Every live agent turn and every `verify` command runs inside an OS kernel sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), and a host without one halts the run unless told otherwise. Parallel waves don't exist yet.
 
 `sluice` owns `git`; agents edit files inside a `FileMask` and never commit, switch branches, or merge.
 
@@ -37,7 +37,7 @@ go test -race ./... && go vet ./...
 |---|---|---|
 | `sluice run -task <task.toml> [-config <sluice.toml>] [-repo <dir>]` | Provisions `$XDG_STATE_HOME/sluice/worktrees/<repo>-<hash>/<id>` (default `~/.local/state/sluice/worktrees/<repo>-<hash>/<id>`) on `sluice/<id>`, runs write → verify → review up to `max_attempts` (default `2`) | `needs_human` runs hit `max_needs_human` (default `2`), model is unpinned (`*-latest`), or writer and reviewer share a vendor without `allow_same_vendor = true`; halts when the host has no kernel sandbox and `allow_unsandboxed` is unset, or the pinned vendor has no login a sandboxed turn can use |
 | `sluice status [<id>] [-repo <dir>]` | Lists persisted runs from `<git-common-dir>/sluice/runs/<id>/run.json`, or prints the halt cause, per-attempt commits, how each writer turn, reviewer turn and verify command ran (or why it never started), kept/dropped citations, and `Not checked` items | `<id>` does not exist |
-| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `baselining`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted`, or halted on a code or policy veto (attempts used up, `FileMask` violation, unchanged worktree) |
+| `sluice resume <id> [-repo <dir>]` | Resumes a `halted` run from its persisted `LastStage` (`queued`, `baselining`, `writing`, `verifying`, or `reviewing`) | Run is not in `halted`, halted on a code or policy veto (attempts used up, `FileMask` violation, unchanged worktree), or names `agy` |
 | `sluice land <id> [-repo <dir>]` | Marks a `needs_human` run `landed`, deletes the scratch worktree, and leaves branch `sluice/<id>` intact to merge | Run is not in `needs_human` |
 | `sluice drop <id> [-repo <dir>]` | Marks a run `dropped`, freeing its backpressure slot and deleting both the scratch worktree and branch `sluice/<id>` | Run is already `landed` or `dropped` |
 | `sluice help [<command>]` | Prints top-level or per-command flags and exit codes | Unknown `<command>` |
@@ -58,13 +58,12 @@ Transcripts are never deleted, not even by `sluice drop`; remove a run's directo
 
 ## Live vendor runs and the sandbox
 
-Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's and `agy`'s interactive logins among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
+Live turns need a login that works without the OS keyring. The sandbox hides the macOS login keychain because anything stored through `/usr/bin/security` (Claude Code's interactive login among them) is readable by every process of the same user, so leaving it open would hand each vendor's token to whichever agent runs.
 
 | Vendor | Login a sandboxed turn uses | Set up once |
 |---|---|---|
 | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` from the environment | `claude setup-token`, then export the token |
 | `codex` | a copy of `$CODEX_HOME/auth.json` (default `~/.codex`) staged into the turn, or `OPENAI_API_KEY` | `codex login`; a token codex refreshes mid-turn is written back to the host copy if the account matches and the host copy did not change underneath it |
-| `agy` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | an API key; the interactive `agy login` lives only in the keychain |
 
 A turn with none of these halts before the CLI starts (`agent.ErrNoLogin`).
 
@@ -82,7 +81,7 @@ A turn with none of these halts before the CLI starts (`agent.ErrNoLogin`).
 
 The `verify` floor gets the strictest column because it is the one place sluice certainly executes code the writer produced. Its environment is cut to `sandbox.BaseEnv`, so no API key or `SSH_AUTH_SOCK` reaches a test binary even without a sandbox.
 
-When the host has no usable sandbox (no `bwrap`, or `sluice` itself running inside a Seatbelt sandbox), runs halt unless `sluice.toml` sets `allow_unsandboxed = true`. With it set, `codex` and `agy` fall back to their own `--sandbox` flags, `claude` writers lose `Bash`, and the gap is recorded in `run.json`'s `not_checked`.
+When the host has no usable sandbox (no `bwrap`, or `sluice` itself running inside a Seatbelt sandbox), runs halt unless `sluice.toml` sets `allow_unsandboxed = true`. With it set, `codex` falls back to its own `--sandbox` flag, `claude` writers lose `Bash`, and the gap is recorded in `run.json`'s `not_checked`.
 
 What the sandbox does not stop:
 

@@ -13,10 +13,16 @@ var (
 	ErrUnpinnedModel = errors.New("unpinned or floating model identifier")
 	ErrSameVendor    = errors.New("writer and reviewer must use different vendors")
 	ErrInvalidTask   = errors.New("invalid task")
+
+	// ErrVendorUnsupported is wrapped (alongside [ErrInvalidConfig]) when a pin
+	// names a vendor this version refuses to run: "agy", whose adapter cannot
+	// complete a turn yet. Run records that already name it still load.
+	ErrVendorUnsupported = errors.New("vendor not supported in this version")
 )
 
+// AgentPin names the vendor CLI and pinned model for one role.
 type AgentPin struct {
-	Vendor string `toml:"vendor" json:"vendor"` // "claude" | "codex" | "agy" | "fake"
+	Vendor string `toml:"vendor" json:"vendor"` // "claude" | "codex" | "fake"
 	Model  string `toml:"model"  json:"model"`  // explicit model version; never "" or "*-latest"
 	Binary string `toml:"binary,omitempty" json:"binary,omitempty"`
 }
@@ -24,7 +30,10 @@ type AgentPin struct {
 func (p AgentPin) Validate(role string) error {
 	vendor := strings.ToLower(strings.TrimSpace(p.Vendor))
 	switch vendor {
-	case "claude", "codex", "agy", "fake":
+	case "claude", "codex", "fake":
+	case "agy":
+		return fmt.Errorf("%s vendor %q is not supported in this version; supported vendors are claude, codex and fake: %w: %w",
+			role, p.Vendor, ErrVendorUnsupported, ErrInvalidConfig)
 	default:
 		return fmt.Errorf("%s vendor %q: %w", role, p.Vendor, ErrInvalidConfig)
 	}

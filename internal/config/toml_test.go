@@ -30,14 +30,14 @@ vendor = "claude"
 model  = "claude-sonnet-4-6"
 
 [reviewer]
-vendor = "agy"
-model  = "gemini-2.5-pro"
+vendor = "codex"
+model  = "gpt-5.2-codex"
 `,
 			want: orchestrator.Config{
 				BaseBranch:     "main",
 				Verify:         [][]string{{"go", "test", "./..."}},
 				Writer:         orchestrator.AgentPin{Vendor: "claude", Model: "claude-sonnet-4-6"},
-				Reviewer:       orchestrator.AgentPin{Vendor: "agy", Model: "gemini-2.5-pro"},
+				Reviewer:       orchestrator.AgentPin{Vendor: "codex", Model: "gpt-5.2-codex"},
 				SteeringFiles:  []string{"AGENTS.md"},
 				ProtectedPaths: []string{".git/**", ".github/**", "sluice.toml"},
 				MaxAttempts:    2,
@@ -117,8 +117,8 @@ vendor = "claude"
 model  = "claude-sonnet-4-6"
 
 [reviewer]
-vendor = "agy"
-model  = "gemini-2.5-pro"
+vendor = "codex"
+model  = "gpt-5.2-codex"
 `,
 			wantErr: orchestrator.ErrInvalidConfig,
 		},
@@ -131,10 +131,38 @@ vendor = "claude"
 model  = "claude-sonnet-latest"
 
 [reviewer]
+vendor = "codex"
+model  = "gpt-5.2-codex"
+`,
+			wantErr: orchestrator.ErrUnpinnedModel,
+		},
+		"DecodeConfig when reviewer names agy returns ErrVendorUnsupported": {
+			toml: `
+verify = [["go", "test", "./..."]]
+
+[writer]
+vendor = "claude"
+model  = "claude-sonnet-4-6"
+
+[reviewer]
 vendor = "agy"
 model  = "gemini-2.5-pro"
 `,
-			wantErr: orchestrator.ErrUnpinnedModel,
+			wantErr: orchestrator.ErrVendorUnsupported,
+		},
+		"DecodeConfig when writer names agy returns ErrVendorUnsupported": {
+			toml: `
+verify = [["go", "test", "./..."]]
+
+[writer]
+vendor = "agy"
+model  = "gemini-2.5-pro"
+
+[reviewer]
+vendor = "codex"
+model  = "gpt-5.2-codex"
+`,
+			wantErr: orchestrator.ErrVendorUnsupported,
 		},
 		"DecodeConfig when writer and reviewer share vendor without override returns ErrSameVendor": {
 			toml: `
@@ -180,8 +208,8 @@ vendor = "claude"
 model  = "claude-sonnet-4-6"
 
 [reviewer]
-vendor = "agy"
-model  = "gemini-2.5-pro"
+vendor = "codex"
+model  = "gpt-5.2-codex"
 `
 			_, err := config.DecodeConfig(strings.NewReader(raw))
 			if !errors.Is(err, orchestrator.ErrInvalidConfig) {
@@ -273,8 +301,8 @@ verify = [["true"]]
 vendor = "claude"
 model  = "claude-sonnet-4-6"
 [reviewer]
-vendor = "agy"
-model  = "gemini-2.5-pro"
+vendor = "codex"
+model  = "gpt-5.2-codex"
 `
 		commonCfg := filepath.Join(commonDir, "sluice", "sluice.toml")
 		if err := os.WriteFile(commonCfg, []byte(validConfig), 0o600); err != nil {

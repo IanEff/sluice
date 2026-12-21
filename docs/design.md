@@ -18,7 +18,7 @@ Background on the five external harnesses this borrows from is in [prior-art.md]
 
 `sluice` began as a question about wiring several coding agents together with `tmux send-keys`. The pattern people actually run is a file or database mailbox with tmux used only to wake an agent, and the field has since moved toward one sandbox per task where the branch is the message, a few bounded agents rather than a swarm, and a reviewer that is not the writer. `sluice` takes that shape and adds four constraints of its own.
 
-1. **No vendor lock-in.** Writer and reviewer are interchangeable CLIs behind one interface (`claude`, `codex`, `agy`, and a scripted `fake`). The repository contract is `AGENTS.md`, which every one of them reads; a contract that only one vendor loads is not a contract.
+1. **No vendor lock-in.** Writer and reviewer are interchangeable CLIs behind one interface (`claude`, `codex`, and a scripted `fake`; `agy` is refused until its adapter works). The repository contract is `AGENTS.md`, which every one of them reads; a contract that only one vendor loads is not a contract.
 2. **Quality over throughput.** An agent is never the only grader of its own work, so the reviewer is a different vendor by default. Anything a compiler, test, or script can check runs before any model sees the change and costs zero tokens.
 3. **The human sets the pace and the scope.** New work stops when finished work is waiting for review, and decisions about what to build stay with a person. The two studied harnesses that let automation pick and fan out their own work produced 235 PRs in a month (`cyberwitchery`) and 768 commits in a week (`leftshiftlabs/anastro`); nobody could review that.
 4. **Go, with no shell scripts in the product.** Shell appears only in the offline demo under `testdata/demo/`.
@@ -119,7 +119,7 @@ sluice/
     │                      commits, citation verification against the whole worktree
     ├── verify/            deterministic floor: process-group timeout kill, 16 KB output tail,
     │                      every command sandboxed
-    ├── agent/             VendorCLI adapters (claude, codex, agy, fake), env scrubbing,
+    ├── agent/             VendorCLI adapters (claude, codex, fake; the agy adapter is present but config validation refuses it), env scrubbing,
     │                      per-turn sandbox policy, login staging
     ├── executor/          runs one command: mode, trampoline, process group, deadline, Outcome
     ├── sandbox/           stdlib-only kernel sandbox (Seatbelt / bwrap) from a vendor-neutral
@@ -209,7 +209,6 @@ The keychain is hidden because any same-user process can read items stored throu
 |---|---|
 | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` |
 | `codex` | A copy of `$CODEX_HOME/auth.json` staged into scratch, with a refreshed token written back only if the account matches and the host copy did not change; or `OPENAI_API_KEY` |
-| `agy` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`; its interactive login lives only in the keychain |
 
 No login means the turn halts before the CLI starts (`agent.ErrNoLogin`). [README.md](../README.md) has the operator setup.
 
@@ -220,7 +219,7 @@ No login means the turn halts before the CLI starts (`agent.ErrNoLogin`). [READM
 - `TurnPolicy` treats a literal directory with a trailing `/**` such as `.github/**` as a concrete path. Other wildcard patterns are checked at checkpoint acceptance. `bwrap` can only mount over paths that exist when the turn starts, so a `.github/` the writer creates is also caught after the turn.
 - Linux has no unix-socket filter; abstract-namespace sockets stay reachable while the network is open.
 
-The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. The canary has not been run against `claude` or `agy`. `claude` has taken live turns in cross-vendor runs ([results](evaluation.md#live-cross-vendor-runs)), `agy` has not, and under `bwrap` only the kernel-sandbox tests have run (on CI).
+The macOS path has a live check: `go test -tags integration -run TestLiveSandboxCanary ./internal/agent/` has a real vendor turn attempt each escape. Its live run against `codex` blocked all 12 and caught the root-CA regression above. The canary has not been run against `claude`. `claude` has taken live turns in cross-vendor runs ([results](evaluation.md#live-cross-vendor-runs)), `agy` is refused in this version, and under `bwrap` only the kernel-sandbox tests have run (on CI).
 
 ## 8. Build order
 
@@ -339,7 +338,7 @@ Three ways to build option 1 so it could grow into option 2 were weighed next: a
 ## 18. Open questions
 
 - **What detection and false-positive rates justify recommending a reviewer configuration?** The fixture and scoring approach is settled (§9); thresholds and sample sizes are not.
-- **`agy` login.** An API key works today. The alternative, letting `agy` turns reach the keychain, would expose every vendor's stored token to that turn.
+- **`agy` login (adapter refused in this version).** No login is known to work under the sandbox: an API key alone ends in `authentication required` ([vendor-behaviour.md](vendor-behaviour.md)), and letting `agy` turns reach the keychain would expose every vendor's stored token to that turn.
 - **`codex` version floor.** The models available to the account used for the canary need `codex` 0.178.0 or newer; older installs fail before the sandbox matters. Nothing in `sluice` checks the version.
-- **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified.
+- **`agy` in `accept-edits` mode under print mode**: whether it runs shell commands is unverified, and needs an answer before `agy` is accepted again.
 - **Linux.** The `bwrap` path has kernel-sandbox tests on CI and no live vendor run.
