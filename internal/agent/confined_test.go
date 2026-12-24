@@ -1,11 +1,13 @@
 package agent_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,12 +155,13 @@ func TestLiveCLIInvoke_ConfinedRefusals(t *testing.T) {
 			},
 			wantErr: []error{executor.ErrSandboxRequired, orchestrator.ErrInvalidConfig},
 		},
-		"Invoke when the sandbox fails during setup returns ErrTurnNotStarted without launching": {
+		"Invoke when the sandbox fails during setup returns ErrTurnNotStarted without launching the CLI another way": {
 			vendor: "agy",
 			exec: func(t *testing.T) agent.Executor {
-				rec := newRecordingExecutor(t)
-				rec.script = &executor.Outcome{Mode: executor.Confined, Phase: executor.SetupFailed, ExitCode: -1, Reason: "prepare sandbox: invalid sandbox policy"}
-				return rec
+				return &failFirstExecutor{
+					recordingExecutor: newRecordingExecutor(t),
+					outcome:           executor.Outcome{Mode: executor.Confined, Phase: executor.SetupFailed, ExitCode: -1, Reason: "prepare sandbox: invalid sandbox policy"},
+				}
 			},
 			setup:   func(t *testing.T) { t.Setenv("GEMINI_API_KEY", "AIza") },
 			wantErr: []error{agent.ErrTurnNotStarted},
@@ -184,6 +187,22 @@ func TestLiveCLIInvoke_ConfinedRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failFirstExecutor reports outcome for its first request and runs every
+// later one for real, so an adapter that retried or fell back after the
+// failure would launch the vendor CLI and leave its mark.
+type failFirstExecutor struct {
+	*recordingExecutor
+	outcome executor.Outcome
+	failed  atomic.Bool
+}
+
+func (f *failFirstExecutor) Run(ctx context.Context, req executor.Request) executor.Outcome {
+	if f.failed.CompareAndSwap(false, true) {
+		return f.outcome
+	}
+	return f.recordingExecutor.Run(ctx, req)
 }
 
 func TestLiveCLIInvoke_Unconfined(t *testing.T) {

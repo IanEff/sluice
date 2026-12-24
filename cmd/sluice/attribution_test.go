@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ianeff/sluice/internal/orchestrator"
+	"github.com/ianeff/sluice/internal/store"
 )
 
 // cliRun runs one sluice subcommand in-process and returns its exit code and
@@ -138,6 +143,10 @@ if [ "$SLUICE_ROLE" = "writer" ]; then
 fi
 printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
 `)
+		// turn_timeout_sec also bounds the verify floor and the reviewer. Both
+		// finish well inside it here, and the checks below pin that attempt 2's
+		// floor and review ran to completion, so only the writer can account
+		// for the deadline recorded on attempt 1.
 		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
 verify            = [["true"]]
 turn_timeout_sec  = 1
@@ -161,6 +170,33 @@ binary = %q
 		}
 		if !strings.Contains(out, "writer timed out -> retrying writer") {
 			t.Errorf("progress output does not report the timeout:\n%s", out)
+		}
+
+		r, err := store.New(filepath.Join(repoDir, ".git", "sluice", "runs")).Load(t.Context(), "slow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Attempts) != 2 {
+			t.Fatalf("run has %d attempts, want 2: the timed-out one and its retry", len(r.Attempts))
+		}
+		first, second := r.Attempts[0], r.Attempts[1]
+		if !first.WriterTimedOut || first.CommitSHA != "" {
+			t.Errorf("Attempts[0] WriterTimedOut = %v, CommitSHA = %q, want a timed-out writer with no checkpoint", first.WriterTimedOut, first.CommitSHA)
+		}
+		if first.Writer == nil || first.Writer.Execution == nil {
+			t.Fatalf("Attempts[0].Writer = %+v, want the killed writer's execution", first.Writer)
+		}
+		if x := first.Writer.Execution; !x.Started || x.Outcome != orchestrator.ExecDeadline {
+			t.Errorf("Attempts[0] writer execution = %+v, want a started process killed at the deadline", x)
+		}
+		if first.Verify != nil || first.Reviewer != nil {
+			t.Errorf("Attempts[0] Verify = %+v, Reviewer = %+v, want neither after the writer timed out", first.Verify, first.Reviewer)
+		}
+		if second.WriterTimedOut || second.Verify == nil || !second.Verify.Green || len(second.Verify.Commands) != 1 || second.Verify.Commands[0].TimedOut {
+			t.Errorf("Attempts[1] = %+v, want a writer that finished and a green floor that did not time out", second)
+		}
+		if second.Reviewer == nil || second.Reviewer.Execution == nil || second.Reviewer.Execution.Outcome != orchestrator.ExecExited {
+			t.Errorf("Attempts[1].Reviewer = %+v, want a reviewer that exited on its own", second.Reviewer)
 		}
 	})
 }
@@ -298,4 +334,102 @@ binary = %q
 	if err != nil || !strings.Contains(string(kept), "base is broken") {
 		t.Errorf("baseline transcript = %q (err %v), want the failing output", kept, err)
 	}
+}
+
+// fakeWrapper stands in for the kernel sandbox wrapper on the PATH, under the
+// name of either backend. It answers the host probe with exit 0 and passes
+// every wrapped command through unconfined, except one whose working directory
+// no longer holds the initial answer.txt: there it exits 71 before the
+// trampoline runs, the way a wrapper that fails during setup does.
+const fakeWrapper = `#!/bin/sh
+case " $* " in *" -- "*) ;; *) exit 0 ;; esac
+while [ "$1" != "--" ]; do shift; done
+shift
+if [ "$2" = "__sluice-trampoline" ] && ! grep -q initial "$3/answer.txt" 2>/dev/null; then
+  exit 71
+fi
+exec "$@"
+`
+
+// TestCompiledBinarySandboxWrapperAttribution runs the compiled binary,
+// because the sandbox is detected once per process: the test process has
+// already probed the real one.
+func TestCompiledBinarySandboxWrapperAttribution(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skipf("no kernel sandbox backend on %s", runtime.GOOS)
+	}
+
+	t.Run("sluice run when the sandbox wrapper exits 71 on a check that would also exit 71 halts not_started without a repair or a review", func(t *testing.T) {
+		t.Parallel()
+		binPath, _ := buildSluiceBinaryForTest(t)
+		repoDir, scratchDir := initCLITestRepo(t)
+		wrapperDir := filepath.Join(scratchDir, "bin")
+		for _, name := range []string{"sandbox-exec", "bwrap"} {
+			writeExec(t, filepath.Join(wrapperDir, name), fakeWrapper)
+		}
+		reviewed := filepath.Join(scratchDir, "reviewer-ran")
+		agent := filepath.Join(scratchDir, "agent.sh")
+		writeExec(t, agent, fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "$SLUICE_ROLE" = "writer" ]; then
+  printf 'attempt %%s\n' "$SLUICE_ATTEMPT" > answer.txt
+  exit 0
+fi
+: > %q
+printf '{"verdict":"approve","access":"sufficient","findings":[],"not_checked":[]}\n'
+`, reviewed))
+		// The check is green on the base and exits 71 once the writer changed
+		// answer.txt, the same status the wrapper exits with.
+		writeText(t, filepath.Join(repoDir, "sluice.toml"), fmt.Sprintf(`
+verify            = [["sh", "-c", "grep -q initial answer.txt || exit 71"]]
+allow_same_vendor = true
+[writer]
+vendor = "fake"
+model  = "fake-v1"
+binary = %q
+[reviewer]
+vendor = "fake"
+model  = "fake-v1"
+binary = %q
+`, agent, agent))
+		taskPath := filepath.Join(scratchDir, "task.toml")
+		writeText(t, taskPath, `id = "wrapper71"`+"\n"+`goal = "Change answer.txt."`+"\n")
+
+		cmd := exec.CommandContext(t.Context(), binPath, "run", "-task", taskPath, "-repo", repoDir)
+		cmd.Env = append(os.Environ(), "PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if code := exitCodeOf(err); code != 2 {
+			t.Fatalf("sluice run exit = %d (err %v), want 2\n%s", code, err, out)
+		}
+
+		r, err := store.New(filepath.Join(repoDir, ".git", "sluice", "runs")).Load(t.Context(), "wrapper71")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.LastStage != orchestrator.StatusVerifying || r.HaltKind != orchestrator.HaltInfra || r.HaltCategory != orchestrator.HaltNotStarted {
+			t.Errorf("halt = %s/%s/%s, want infra/not_started at verifying", r.LastStage, r.HaltKind, r.HaltCategory)
+		}
+		if r.Attempt != 1 || len(r.Attempts) != 1 {
+			t.Fatalf("Attempt = %d with %d records, want 1 and 1: no repair attempt", r.Attempt, len(r.Attempts))
+		}
+		att := r.Attempts[0]
+		if att.CommitSHA == "" || r.HeadSHA != att.CommitSHA {
+			t.Errorf("HeadSHA = %q, want the first writer checkpoint %q", r.HeadSHA, att.CommitSHA)
+		}
+		if att.Verify == nil || len(att.Verify.Commands) != 1 {
+			t.Fatalf("Attempts[0].Verify = %+v, want the one command attempted", att.Verify)
+		}
+		x := att.Verify.Commands[0].Execution
+		if x == nil || x.Mode != "confined" || x.Started || x.Outcome != orchestrator.ExecSetupFailed ||
+			!strings.Contains(x.Reason, "exited (exit status 71) before starting the command") {
+			t.Errorf("verify execution = %+v, want a setup failure of the wrapper with exit status 71 before the check started", x)
+		}
+		if att.Reviewer != nil {
+			t.Errorf("Attempts[0].Reviewer = %+v, want no reviewer turn", att.Reviewer)
+		}
+		if _, err := os.Stat(reviewed); err == nil {
+			t.Error("the reviewer ran although the check never started")
+		}
+	})
 }

@@ -320,15 +320,20 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sluice drop: run %q is already %q\n", id, r.Status)
 		return 2
 	}
+	var left *workspace.Leftover
 	if r.WorktreeDir != "" {
-		err := ws.CheckLeftover(ctx, r.WorktreeDir, r.Branch, r.HeadSHA, false)
+		err = ws.CheckLeftover(ctx, r.WorktreeDir, r.Branch, r.HeadSHA, false)
 		if err == nil {
 			err = ws.Remove(ctx, r.WorktreeDir, true, r.Branch)
 		}
-		if err != nil {
-			fmt.Fprintf(stderr, "sluice drop: %v\n", err)
-			return 2
-		}
+	} else {
+		// A run stopped during setup may have a branch and checkout its
+		// record never named.
+		left, err = ws.RemoveUnrecorded(ctx, r.ID, r.Config.BaseBranch)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "sluice drop: %v\n", err)
+		return 2
 	}
 	r.Status = orchestrator.StatusDropped
 	r.UpdatedAt = time.Now().UTC()
@@ -337,6 +342,12 @@ func cmdDrop(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fmt.Fprintf(stdout, "[%s] dropped\n", r.ID)
+	if left != nil {
+		fmt.Fprintf(stdout, "Left in place: %s.\nTo remove it by hand, deleting whatever it holds:\n", left.Why)
+		for _, c := range left.Commands {
+			fmt.Fprintf(stdout, "  %s\n", c)
+		}
+	}
 	return 0
 }
 
@@ -571,6 +582,13 @@ Examples:
 Transitions a run to dropped, freeing any occupied backpressure slot, removing
 the scratch worktree directory, and deleting git branch sluice/<id>.
 
+For a run stopped during setup, whose record names no checkout, drop removes
+branch sluice/<id> and its checkout only when they are as provisioning left
+them: at the base branch's current commit, unlocked, with nothing modified,
+untracked or ignored. Anything else, including an untouched branch whose base
+branch has moved on since, is left in place; drop names it, says why, prints
+the commands that remove it, and still marks the run dropped.
+
 Flags:
   -repo <dir>     Path inside target git repository (default ".")
 
@@ -650,8 +668,13 @@ func printRunTable(w io.Writer, runs []orchestrator.Run) {
 }
 
 func printRunDetail(w io.Writer, r orchestrator.Run) {
-	fmt.Fprintf(w, "Run:      %s\nStatus:   %s\nBranch:   %s (%s..%s)\nAttempt:  %d/%d\nGoal:     %s\n",
-		r.ID, r.Status, r.Branch, shortSHA(r.BaseSHA), shortSHA(r.HeadSHA), r.Attempt, r.Config.MaxAttempts, r.Task.Goal)
+	// A run killed during setup may have a branch the record never named.
+	branch := "none recorded"
+	if r.Branch != "" {
+		branch = fmt.Sprintf("%s (%s..%s)", r.Branch, shortSHA(r.BaseSHA), shortSHA(r.HeadSHA))
+	}
+	fmt.Fprintf(w, "Run:      %s\nStatus:   %s\nBranch:   %s\nAttempt:  %d/%d\nGoal:     %s\n",
+		r.ID, r.Status, branch, r.Attempt, r.Config.MaxAttempts, r.Task.Goal)
 	if r.Status == orchestrator.StatusHalted {
 		fmt.Fprintf(w, "Halted:   %s at %s — %s\n", r.HaltKind, r.LastStage, r.HaltReason)
 		if cause, ok := haltCauses[r.HaltCategory]; ok {

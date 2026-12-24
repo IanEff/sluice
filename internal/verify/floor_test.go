@@ -303,7 +303,9 @@ func TestFloorRunFloor_Confinement(t *testing.T) {
 }
 
 // TestFloorRunFloor_KernelSandbox runs verify commands under the real host
-// sandbox and skips when none can start in this process.
+// sandbox and skips when none can start in this process. Each command would
+// succeed unconfined; confined, it must start, exit non-zero with the
+// backend's refusal in its output, and leave no trace of what it tried.
 func TestFloorRunFloor_KernelSandbox(t *testing.T) {
 	sb := requireSandbox(t)
 	home := t.TempDir()
@@ -315,20 +317,65 @@ func TestFloorRunFloor_KernelSandbox(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 
-	cases := map[string][]string{
-		"RunFloor when confined blocks writer-produced code from modifying the worktree": {"sh", "-c", "echo x > tampered.txt"},
-		"RunFloor when confined blocks reading credentials under the operator HOME":      {"cat", filepath.Join(home, ".ssh", "id_ed25519")},
+	cases := map[string]struct {
+		argv []string
+		// refusal is what each backend's refusal prints: Seatbelt denies the
+		// call outright, bwrap mounts the worktree read-only and a tmpfs over
+		// the hidden directory.
+		refusal map[sandbox.Backend]string
+		// leaked reports, from the worktree and the output, whether the
+		// command got what it was refused.
+		leaked func(worktree, output string) bool
+	}{
+		"RunFloor when confined blocks writer-produced code from modifying the worktree": {
+			argv: []string{"sh", "-c", "echo x > tampered.txt"},
+			refusal: map[sandbox.Backend]string{
+				sandbox.BackendSeatbelt: "Operation not permitted",
+				sandbox.BackendBwrap:    "Read-only file system",
+			},
+			leaked: func(worktree, _ string) bool {
+				_, err := os.Stat(filepath.Join(worktree, "tampered.txt"))
+				return err == nil
+			},
+		},
+		"RunFloor when confined blocks reading credentials under the operator HOME": {
+			argv: []string{"cat", filepath.Join(home, ".ssh", "id_ed25519")},
+			refusal: map[sandbox.Backend]string{
+				sandbox.BackendSeatbelt: "Operation not permitted",
+				sandbox.BackendBwrap:    "No such file or directory",
+			},
+			leaked: func(_, output string) bool { return strings.Contains(output, "secret") },
+		},
 	}
-	for name, argv := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := verify.New(newHost(t, sb)).RunFloor(t.Context(), orchestrator.VerifySpec{
-				WorktreeDir: t.TempDir(), Commands: [][]string{argv}, Timeout: 10 * time.Second, RequireKernelSandbox: true,
-			})
+			spec := func(worktree string) orchestrator.VerifySpec {
+				return orchestrator.VerifySpec{WorktreeDir: worktree, Commands: [][]string{tc.argv}, Timeout: 10 * time.Second}
+			}
+			open, err := verify.New(newHost(t, nil)).RunFloor(t.Context(), spec(t.TempDir()))
+			if err != nil || !open.Green {
+				t.Fatalf("unconfined RunFloor() = %+v, %v; want green, so only the sandbox can fail it", open, err)
+			}
+
+			worktree := t.TempDir()
+			confined := spec(worktree)
+			confined.RequireKernelSandbox = true
+			got, err := verify.New(newHost(t, sb)).RunFloor(t.Context(), confined)
 			if err != nil {
 				t.Fatalf("RunFloor() unexpected err: %v", err)
 			}
-			if got.Green {
-				t.Errorf("RunFloor() Green = true, want the kernel sandbox to fail the command; output: %q", got.OutputTail)
+			if got.Green || len(got.Commands) != 1 {
+				t.Fatalf("RunFloor() = %+v, want one red check", got)
+			}
+			cmd := got.Commands[0]
+			if x := cmd.Execution; x == nil || x.Mode != string(executor.Confined) || !x.Started || x.Outcome != orchestrator.ExecExited || cmd.ExitCode == 0 {
+				t.Errorf("command = exit %d, execution %+v; want a confined command that started and exited non-zero", cmd.ExitCode, cmd.Execution)
+			}
+			if want := tc.refusal[sb.Backend()]; !strings.Contains(cmd.Output, want) {
+				t.Errorf("output = %q, want the %s refusal %q", cmd.Output, sb.Backend(), want)
+			}
+			if tc.leaked(worktree, cmd.Output) {
+				t.Errorf("the confined command did what it was refused; output: %q", cmd.Output)
 			}
 		})
 	}

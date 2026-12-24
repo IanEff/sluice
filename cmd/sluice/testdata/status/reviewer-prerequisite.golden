@@ -1,0 +1,9 @@
+repo: <repo>
+Run:      fix-add
+Status:   halted
+Branch:   none recorded
+Attempt:  0/3
+Goal:     Fix calc.Add so TestAdd passes.
+Halted:   infra at queued — reviewer (fake/fake-reviewer-v1): executable "sluice-no-such-reviewer" not found on PATH: invalid config
+Cause:    refused before anything started; fix the login, sandbox, or config (prerequisite)
+Checked:   writer fake/fake-writer-v1 — <fake-agent>

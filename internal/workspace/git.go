@@ -31,6 +31,24 @@ const (
 	lockPoll = 20 * time.Millisecond
 )
 
+// hookEvents is every hook event githooks(5) documents. Every git command Git
+// runs passes hook.<event>.enabled=false for each, which per git-hook(1) stops
+// hooks defined in config with hook.<name>.command and the hooks directory
+// alike from firing for that event. git-hook(1) documents that key from git
+// 2.55; the git 2.54 page documents config hooks without it. Older git ignores
+// the key, core.hooksPath=/dev/null covers the hooks directory there, and on
+// git 2.54 config hooks still run.
+var hookEvents = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch",
+	"pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+	"pre-rebase", "post-checkout", "post-merge", "pre-push",
+	"pre-receive", "update", "proc-receive", "post-receive", "post-update",
+	"reference-transaction", "receive-report", "push-to-checkout",
+	"pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
+	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+	"post-index-change",
+}
+
 // Git manages linked git worktrees outside the repository's .git directory,
 // satisfying [orchestrator.Workspace]. Worktrees live under
 // $XDG_STATE_HOME/sluice/worktrees/<repo-key>/<id> (or
@@ -38,8 +56,10 @@ const (
 // unset or relative) — coding-agent CLIs treat .git ancestors as git internals
 // and refuse edits inside them. Git never places a worktree under a .git path
 // component and never lets changes outside a turn's [orchestrator.FileMask]
-// survive [Git.FinalizeTurn]. None of its git commands runs a repository hook
-// or fsmonitor command; checkout filters still run.
+// survive [Git.FinalizeTurn]. None of its git commands runs an fsmonitor
+// command or a repository hook from the hooks directory, nor, except on git
+// 2.54, a hook defined in config with hook.<name>.command (see [hookEvents]);
+// checkout filters still run.
 type Git struct {
 	repoRoot  string // absolute top-level checkout path
 	commonDir string // absolute shared .git directory
@@ -99,8 +119,8 @@ func (g *Git) CommonDir() string { return g.commonDir }
 // baseBranch is empty or starts with "-", when the resolved worktree path is
 // relative or contains a .git component, or when the repo-id file is empty.
 func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir, branch, baseSHA string, err error) {
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
-		return "", "", "", fmt.Errorf("worktree id %q: %w", id, orchestrator.ErrInvalidTask)
+	if err := checkID(id); err != nil {
+		return "", "", "", err
 	}
 	if strings.TrimSpace(baseBranch) == "" || strings.HasPrefix(baseBranch, "-") {
 		return "", "", "", fmt.Errorf("base branch %q: %w", baseBranch, orchestrator.ErrInvalidConfig)
@@ -132,6 +152,15 @@ func (g *Git) Provision(ctx context.Context, id, baseBranch string) (worktreeDir
 	return worktreeDir, branch, baseSHA, nil
 }
 
+// checkID refuses an id that cannot name one directory under the worktree
+// root.
+func checkID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("worktree id %q: %w", id, orchestrator.ErrInvalidTask)
+	}
+	return nil
+}
+
 // checkout puts branch at baseSHA into worktreeDir, creating whatever is
 // missing.
 func (g *Git) checkout(ctx context.Context, worktreeDir, branch, baseSHA string) error {
@@ -151,9 +180,15 @@ func (g *Git) checkout(ctx context.Context, worktreeDir, branch, baseSHA string)
 			return err
 		}
 	} else {
-		present, err := g.inspect(ctx, worktreeDir, ref, tip, baseSHA)
-		if err != nil || present {
+		present, why, err := g.inspect(ctx, worktreeDir, ref, tip, baseSHA)
+		switch {
+		case err != nil:
 			return err
+		case why != "":
+			return fmt.Errorf("%s already exists and %s; sluice will not reuse or delete it, so remove it (git worktree remove, git branch -D) or choose another task id: %w",
+				ref, why, orchestrator.ErrInvalidTask)
+		case present:
+			return nil
 		}
 	}
 
@@ -163,21 +198,19 @@ func (g *Git) checkout(ctx context.Context, worktreeDir, branch, baseSHA string)
 	return nil
 }
 
-// inspect decides what may be done with an existing branch. present reports an
-// untouched checkout already at worktreeDir; false with a nil error means the
-// branch has no checkout and worktreeDir is free.
-func (g *Git) inspect(ctx context.Context, worktreeDir, ref, tip, baseSHA string) (present bool, err error) {
-	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("%s already exists and %s; sluice will not reuse or delete it, so remove it (git worktree remove, git branch -D) or choose another task id: %w",
-			ref, why, orchestrator.ErrInvalidTask)
-	}
+// inspect decides what may be done with an existing branch. A non-empty why
+// says how the branch or worktreeDir differs from what [Git.Provision] leaves,
+// and that neither may be reused or deleted. Otherwise present reports an
+// untouched checkout already at worktreeDir, and false means the branch has no
+// checkout and worktreeDir is free.
+func (g *Git) inspect(ctx context.Context, worktreeDir, ref, tip, baseSHA string) (present bool, why string, err error) {
 	if tip != baseSHA {
-		return refuse("is not at the base commit")
+		return false, "is at " + tip + ", not the base commit " + baseSHA, nil
 	}
 
 	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	var atDir, holder *linkedWorktree
 	for _, wt := range parseWorktrees(list) {
@@ -192,21 +225,25 @@ func (g *Git) inspect(ctx context.Context, worktreeDir, ref, tip, baseSHA string
 	_, statErr := os.Lstat(worktreeDir)
 	switch {
 	case atDir == nil && holder == nil && errors.Is(statErr, fs.ErrNotExist):
-		return false, nil
-	case atDir == nil || holder == nil || atDir.path != holder.path:
-		return refuse("does not match the checkout at " + worktreeDir)
+		return false, "", nil
+	case holder != nil && (atDir == nil || atDir.path != holder.path):
+		return false, "is checked out at " + holder.path + ", not " + worktreeDir, nil
+	case atDir != nil && holder == nil:
+		return false, "is not checked out, and the checkout at " + worktreeDir + " is on another branch", nil
+	case atDir == nil:
+		return false, "is not checked out, and " + worktreeDir + " exists but is not a checkout of this repository", nil
 	case atDir.locked || atDir.prunable:
-		return refuse("its checkout at " + worktreeDir + " is locked or broken")
+		return false, "its checkout at " + worktreeDir + " is locked or broken", nil
 	}
 
 	status, err := runGitRaw(ctx, worktreeDir, "status", "--porcelain=v1", "-z", "-uall", "--ignored")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if status != "" {
-		return refuse("its checkout at " + worktreeDir + " has changes")
+		return false, "its checkout at " + worktreeDir + " has modified, untracked or ignored files", nil
 	}
-	return true, nil
+	return true, "", nil
 }
 
 // lockProvision takes the repository-wide provisioning lock. The kernel
@@ -420,6 +457,150 @@ func (g *Git) Remove(ctx context.Context, worktreeDir string, deleteBranch bool,
 	return err
 }
 
+// Leftover is a branch or checkout that [Git.RemoveUnrecorded] found and left
+// in place.
+type Leftover struct {
+	// Why says how what was found differs from what [Git.Provision] leaves.
+	Why string
+	// Commands are shell command lines, each runnable from any directory, that
+	// delete it by hand along with whatever it holds. A main checkout holding
+	// the branch is detached from it rather than deleted.
+	Commands []string
+}
+
+// RemoveUnrecorded removes what [Git.Provision] may have made for id when the
+// run's record never saved it, as when sluice stopped during setup: branch
+// sluice/<id> and the checkout at the path Provision uses for id. The base
+// commit it checks against is baseBranch's current one, as Provision would use:
+// a record that names no checkout names no base commit either, since the run
+// saves the three together. So when baseBranch has moved on since the setup
+// that stopped, even an untouched branch and checkout are left and reported.
+//
+// It removes them only in a state Provision adopts: the branch at that commit,
+// with no checkout and nothing at the path, or checked out at the path,
+// unlocked, with no modified, untracked or ignored file. Anything else (a
+// branch with other commits, a dirty, locked or broken checkout, a checkout on
+// another branch, a path that is not a checkout of this repository, a base
+// branch that no longer resolves) is left untouched and described by the
+// returned [Leftover]. A nil Leftover means nothing for id remains. It never
+// looks at another id's branch or checkout. Like Provision, it waits for any
+// other provisioning in the repository, until ctx ends. It fails with
+// [orchestrator.ErrInvalidTask] for an id Provision refuses.
+func (g *Git) RemoveUnrecorded(ctx context.Context, id, baseBranch string) (*Leftover, error) {
+	if err := checkID(id); err != nil {
+		return nil, err
+	}
+	worktreeDir, err := g.worktreeDirFor(id)
+	if err != nil {
+		return nil, err
+	}
+	branch := "sluice/" + id
+	ref := "refs/heads/" + branch
+	unlock, err := g.lockProvision(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	tip, err := g.branchTip(ctx, branch)
+	if err != nil {
+		return nil, err
+	}
+	if tip == "" {
+		occupied, err := g.occupied(ctx, worktreeDir)
+		if err != nil || !occupied {
+			return nil, err
+		}
+		return g.leftover(ctx, worktreeDir, "", worktreeDir+" exists but branch "+branch+" does not")
+	}
+
+	var baseSHA string
+	unusable := strings.TrimSpace(baseBranch) == "" || strings.HasPrefix(baseBranch, "-")
+	if !unusable {
+		baseSHA, err = runGit(ctx, g.repoRoot, "rev-parse", "--verify", "--quiet", baseBranch+"^{commit}")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if unusable || err != nil {
+		return g.leftover(ctx, worktreeDir, branch, fmt.Sprintf("branch %s exists and base branch %q does not resolve to a commit, so whether it holds work is unknown", branch, baseBranch))
+	}
+	present, why, err := g.inspect(ctx, worktreeDir, ref, tip, baseSHA)
+	switch {
+	case err != nil:
+		return nil, err
+	case why != "":
+		return g.leftover(ctx, worktreeDir, branch, "branch "+branch+" exists and "+why)
+	}
+
+	// Without --force, git itself refuses a checkout that changed since
+	// inspect, and update-ref a branch that moved.
+	if present {
+		if _, err := runGit(ctx, g.repoRoot, "worktree", "remove", worktreeDir); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := runGit(ctx, g.repoRoot, "update-ref", "-d", ref, baseSHA); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// leftover describes what is at worktreeDir and, when branch is not empty,
+// that branch, with the commands that delete them. git refuses to delete a
+// branch while any checkout holds it, so the commands first free it from a
+// checkout elsewhere too.
+func (g *Git) leftover(ctx context.Context, worktreeDir, branch, why string) (*Leftover, error) {
+	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	worktrees := parseWorktrees(list)
+	gitCmd := "git -C " + shellQuote(g.repoRoot) + " "
+	// A second --force removes a locked checkout too.
+	removeCmd := func(dir string) string { return gitCmd + "worktree remove --force --force " + shellQuote(dir) }
+	left := &Leftover{Why: why}
+
+	registered := slices.ContainsFunc(worktrees, func(wt linkedWorktree) bool { return samePath(wt.path, worktreeDir) })
+	if _, statErr := os.Lstat(worktreeDir); registered {
+		left.Commands = append(left.Commands, removeCmd(worktreeDir))
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		left.Commands = append(left.Commands, "rm -rf "+shellQuote(worktreeDir))
+	}
+	if branch == "" {
+		return left, nil
+	}
+	for i, wt := range worktrees {
+		switch {
+		case wt.branch != "refs/heads/"+branch || samePath(wt.path, worktreeDir):
+		case i == 0:
+			// git lists the main checkout first, and cannot remove it.
+			left.Commands = append(left.Commands, "git -C "+shellQuote(wt.path)+" switch --detach")
+		default:
+			left.Commands = append(left.Commands, removeCmd(wt.path))
+		}
+	}
+	left.Commands = append(left.Commands, gitCmd+"branch -D "+shellQuote(branch))
+	return left, nil
+}
+
+// shellQuote returns s as one POSIX shell word.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:@,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// occupied reports whether anything is at worktreeDir or git still lists a
+// checkout there.
+func (g *Git) occupied(ctx context.Context, worktreeDir string) (bool, error) {
+	if _, err := os.Lstat(worktreeDir); !errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return g.registered(ctx, worktreeDir)
+}
+
 func (g *Git) registered(ctx context.Context, worktreeDir string) (bool, error) {
 	list, err := runGitRaw(ctx, g.repoRoot, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -462,8 +643,15 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 func runGitRaw(ctx context.Context, dir string, args ...string) (string, error) {
 	// Command-line config outranks the repository's, so no hook or fsmonitor
-	// command it names can run.
-	fullArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", dir}, args...)
+	// command it names can run: core.hooksPath empties the hooks directory and
+	// hook.<event>.enabled turns off the hooks defined in config.
+	fullArgs := make([]string, 0, 6+2*len(hookEvents)+len(args))
+	fullArgs = append(fullArgs, "-c", "core.hooksPath="+os.DevNull, "-c", "core.fsmonitor=false")
+	for _, event := range hookEvents {
+		fullArgs = append(fullArgs, "-c", "hook."+event+".enabled=false")
+	}
+	fullArgs = append(fullArgs, "-C", dir)
+	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...) //nolint:gosec // G204: git invoked directly without a shell over validated repository paths
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
 

@@ -29,13 +29,11 @@ func newHost(t *testing.T, sb *sandbox.Sandbox) *executor.Host {
 	return h
 }
 
-// recordingExecutor claims to confine, records every request, and either
-// returns a scripted outcome or runs the request unconfined on a real host,
-// so tests can check confinement wiring without a kernel sandbox.
+// recordingExecutor claims to confine, records every request, and runs it
+// unconfined on a real host, so tests can check confinement wiring without a
+// kernel sandbox.
 type recordingExecutor struct {
 	host *executor.Host
-	// script, when non-nil, is returned for every request instead of running it.
-	script *executor.Outcome
 
 	mu   sync.Mutex
 	reqs []executor.Request
@@ -52,9 +50,6 @@ func (r *recordingExecutor) Run(ctx context.Context, req executor.Request) execu
 	r.mu.Lock()
 	r.reqs = append(r.reqs, req)
 	r.mu.Unlock()
-	if r.script != nil {
-		return *r.script
-	}
 	req.Mode = executor.Unconfined
 	out := r.host.Run(ctx, req)
 	out.Mode = executor.Confined
