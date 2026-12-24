@@ -3,9 +3,17 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"time"
 )
+
+// LiveTranscriptSuffix ends the name of a live transcript: the copy of one
+// stream of a turn written while the turn runs, named after that stream's
+// transcript. One still there after its turn holds the output of a turn
+// whose sluice died before the turn ended, or whose transcript could not be
+// saved, and sluice leaves it in place.
+const LiveTranscriptSuffix = ".live"
 
 // ErrTurnTimedOut is wrapped by a [VendorCLI] error when the turn started and
 // was killed at [TurnSpec.Timeout]. The engine spends a repair attempt on a
@@ -37,6 +45,18 @@ type TurnSpec struct {
 	// RequireKernelSandbox makes a live vendor turn fail before launch when
 	// the host has no OS kernel sandbox, instead of running unconfined.
 	RequireKernelSandbox bool
+	// LiveStdout and LiveStderr, when non-nil, receive a copy of each stream
+	// as the agent prints it, with the credentials known before the turn
+	// blanked; a token the CLI refreshes during the turn is known only once
+	// it ends, so only [TurnOutput] blanks it. Output that could be the start
+	// of such a credential is held back until more output shows it is not, or
+	// until the turn ends. Each copy stops after the same number of bytes the
+	// adapter keeps of a stream in memory, with one marker line saying so. A
+	// write error stops the copy to that writer and never fails the turn. The
+	// adapter writes to them only during Invoke and never closes them; nil
+	// means no copy.
+	LiveStdout io.Writer
+	LiveStderr io.Writer
 }
 
 type TurnOutput struct {
@@ -122,10 +142,22 @@ type VendorCLI interface {
 
 // TranscriptStore keeps what a turn or check printed, and what a turn was
 // told, next to its run record so an operator can read it after the fact.
+// While a turn runs it also keeps live transcripts, which the engine removes
+// once the turn has ended and its transcripts are saved.
 type TranscriptStore interface {
 	// SaveTranscript stores data under name for run runID, replacing any file
-	// of that name. Names are plain file names without separators.
+	// of that name. Names are plain file names without separators, and never
+	// end in [LiveTranscriptSuffix].
 	SaveTranscript(ctx context.Context, runID, name string, data []byte) error
+	// OpenLiveTranscript creates the empty file name, which ends in
+	// [LiveTranscriptSuffix], for run runID, replacing any file of that name,
+	// and returns it open for writing. Each Write has reached the file when it
+	// returns, so the file holds it even if sluice is then killed. The caller
+	// closes it.
+	OpenLiveTranscript(ctx context.Context, runID, name string) (io.WriteCloser, error)
+	// RemoveLiveTranscript deletes the file name, which ends in
+	// [LiveTranscriptSuffix], of run runID. A missing file is not an error.
+	RemoveLiveTranscript(ctx context.Context, runID, name string) error
 }
 
 // PrerequisiteReport is what [PrerequisiteChecker.CheckPrerequisites] learned

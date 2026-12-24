@@ -3,6 +3,7 @@ package orchestrator_test
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -28,6 +29,20 @@ func (r *recordingTranscripts) SaveTranscript(_ context.Context, _, name string,
 	r.files[name] = string(data)
 	return nil
 }
+
+// OpenLiveTranscript discards the live copy; engine_live_test.go checks live
+// transcripts.
+func (r *recordingTranscripts) OpenLiveTranscript(context.Context, string, string) (io.WriteCloser, error) {
+	return nopWriteCloser{io.Discard}, nil
+}
+
+func (r *recordingTranscripts) RemoveLiveTranscript(context.Context, string, string) error {
+	return nil
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
 
 func transcriptEngine(sink orchestrator.TranscriptStore, agents *stubAgents, verifier *stubVerifier) *orchestrator.Engine {
 	return &orchestrator.Engine{

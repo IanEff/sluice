@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -96,15 +97,23 @@ func (f *FakeCLI) Invoke(ctx context.Context, spec orchestrator.TurnSpec) (orche
 // [executor.Outcome] to the turn contract described on [LiveCLI.Invoke]. Every
 // outcome carries what the command printed, so a turn that timed out can still
 // be read; credentials are blanked from it first. extraSecrets, which may be
-// nil, reports secrets that only exist once the turn is over.
+// nil, reports secrets as of when it is called, including any that only exist
+// once the turn is over. While the turn runs, its output is also copied to
+// [orchestrator.TurnSpec.LiveStdout] and [orchestrator.TurnSpec.LiveStderr]
+// with the secrets known before it started blanked.
 func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraSecrets func() []string, req executor.Request) (orchestrator.TurnOutput, error) {
 	if spec.Timeout > 0 {
 		req.Deadline = time.Now().Add(spec.Timeout)
 	}
 	stdout, stderr := executor.NewCapture(0), executor.NewCapture(0)
-	req.Stdout, req.Stderr = stdout, stderr
+	before := knownSecrets(req.Env, extraSecrets)
+	liveOut := newLiveRedactor(spec.LiveStdout, before, executor.DefaultCaptureBytes)
+	liveErr := newLiveRedactor(spec.LiveStderr, before, executor.DefaultCaptureBytes)
+	req.Stdout, req.Stderr = tee(stdout, liveOut), tee(stderr, liveErr)
 
 	out := x.Run(ctx, req)
+	liveOut.Flush()
+	liveErr.Flush()
 	hide := redactor(req.Env, extraSecrets)
 	answer, stream := stdout.String(), claudeStream{}
 	if strings.EqualFold(strings.TrimSpace(spec.Pin.Vendor), "claude") {
@@ -142,6 +151,15 @@ func runTurn(ctx context.Context, x Executor, spec orchestrator.TurnSpec, extraS
 	default:
 		return facts, fmt.Errorf("%s turn: %s: %w", spec.Pin.Vendor, out.Reason, ErrTurnNotStarted)
 	}
+}
+
+// tee returns a writer to c that also copies to live, or c alone when live is
+// nil.
+func tee(c *executor.Capture, live *liveRedactor) io.Writer {
+	if live == nil {
+		return c
+	}
+	return io.MultiWriter(c, live)
 }
 
 // execution converts what the executor observed into the record the run

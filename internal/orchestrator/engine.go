@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,8 +30,9 @@ type Engine struct {
 	Verifier  Verifier  // required; runs the deterministic verify floor
 	Agents    VendorCLI // required; invokes pinned writer and reviewer CLIs
 	// Transcripts, when set, keeps each turn's prompt, stdout and stderr and
-	// each verify command's output. A failed save is recorded in
-	// [Run.NotChecked] and never stops the run.
+	// each verify command's output, and a live transcript of each turn's
+	// stdout and stderr while the turn runs. A failed save, open, write or
+	// removal is recorded in [Run.NotChecked] and never stops the run.
 	Transcripts TranscriptStore
 	// Prerequisites, when set, is asked before provisioning whether both
 	// roles' agents could start. Nil skips the check.
@@ -352,6 +355,7 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 	mask := WriterMask(r.Task.AllowedPaths, r.Config.ProtectedPaths)
 	prompt := BuildWriterPrompt(r.Task, mask, docs, r.Attempt, repairContext(r))
 
+	live := e.openLive(ctx, r, RoleWriter)
 	out, err := e.Agents.Invoke(ctx, TurnSpec{
 		Role:                 RoleWriter,
 		Pin:                  r.Config.Writer,
@@ -361,16 +365,20 @@ func (e *Engine) stepWriting(ctx context.Context, r *Run) error {
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
+		LiveStdout:           live.stdout.writer(),
+		LiveStderr:           live.stderr.writer(),
 	})
 	// A canceled turn is still recorded, with what it printed, so resume
 	// does not lose it; saving must not depend on the canceled ctx.
 	saveCtx := context.WithoutCancel(ctx)
+	files := e.saveTurn(saveCtx, r, RoleWriter, prompt, out)
+	e.endLive(saveCtx, r, live, out, files)
 	upsertAttempt(r, AttemptRecord{
 		Number:   r.Attempt,
 		StartSHA: startSHA,
 		Writer: &TurnRecord{
 			Vendor: r.Config.Writer.Vendor, Model: r.Config.Writer.Model, Execution: out.Execution,
-			Transcript: e.saveTurn(saveCtx, r, RoleWriter, prompt, out),
+			Transcript: files,
 		},
 	})
 	recordNotChecked(r, out.NotChecked)
@@ -469,6 +477,99 @@ func (e *Engine) saveTurn(ctx context.Context, r *Run, role TurnRole, prompt str
 		}
 	}
 	return names
+}
+
+// liveTurn is the live transcripts of one turn's stdout and stderr. Either is
+// nil when it could not be opened.
+type liveTurn struct {
+	stdout, stderr *liveCopy
+}
+
+// openLive opens the live transcripts of the turn role is about to take on r.
+// A stream whose file cannot be opened gets none, and the failure becomes a
+// note in [Run.NotChecked]. Without [Engine.Transcripts] it opens nothing.
+func (e *Engine) openLive(ctx context.Context, r *Run, role TurnRole) liveTurn {
+	if e.Transcripts == nil {
+		return liveTurn{}
+	}
+	open := func(ext string) *liveCopy {
+		name := transcriptName(r, string(role), ext)
+		file, err := e.Transcripts.OpenLiveTranscript(ctx, r.ID, name+LiveTranscriptSuffix)
+		if err != nil {
+			recordNotChecked(r, []string{fmt.Sprintf("live transcript %s%s not written: %v", name, LiveTranscriptSuffix, err)})
+			return nil
+		}
+		return &liveCopy{name: name, file: file}
+	}
+	return liveTurn{stdout: open("out"), stderr: open("err")}
+}
+
+// endLive closes the live transcripts of a turn that has ended with out, and
+// removes each one whose stream was empty or is among saved, the transcripts
+// [Engine.saveTurn] stored. One whose transcript was not saved is kept, since
+// it is then the only copy of that output. Every failure becomes a note in
+// [Run.NotChecked].
+func (e *Engine) endLive(ctx context.Context, r *Run, live liveTurn, out TurnOutput, saved []string) {
+	for _, stream := range []struct {
+		live *liveCopy
+		data string
+	}{{live.stdout, out.Stdout}, {live.stderr, out.Stderr}} {
+		c := stream.live
+		if c == nil {
+			continue
+		}
+		name := c.name + LiveTranscriptSuffix
+		if err := errors.Join(c.failure(), c.file.Close()); err != nil {
+			recordNotChecked(r, []string{fmt.Sprintf("live transcript %s not written: %v", name, err)})
+		}
+		if stream.data != "" && !slices.Contains(saved, c.name) {
+			recordNotChecked(r, []string{fmt.Sprintf("live transcript %s kept: its transcript was not saved", name)})
+			continue
+		}
+		if err := e.Transcripts.RemoveLiveTranscript(ctx, r.ID, name); err != nil {
+			recordNotChecked(r, []string{fmt.Sprintf("live transcript %s not removed: %v", name, err)})
+		}
+	}
+}
+
+// liveCopy is one open live transcript. After its first failed write it
+// refuses every later one, so a turn's copy stops at the failure.
+type liveCopy struct {
+	// name is the transcript the copy stands in for while the turn runs; the
+	// file is name plus [LiveTranscriptSuffix].
+	name string
+	file io.WriteCloser
+	mu   sync.Mutex // guards err
+	err  error      // first write failure; nil while every write succeeded
+}
+
+func (c *liveCopy) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.file.Write(p)
+	if err != nil {
+		c.err = err
+	}
+	return n, err
+}
+
+// writer returns c for [TurnSpec.LiveStdout] or [TurnSpec.LiveStderr]: a nil
+// interface, not a nil pointer in one, when c is nil.
+func (c *liveCopy) writer() io.Writer {
+	if c == nil {
+		return nil
+	}
+	return c
+}
+
+// failure returns the first write failure, or nil.
+func (c *liveCopy) failure() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
 }
 
 // saveChecks keeps each verify command's combined output and records the
@@ -598,6 +699,7 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 	mask := ReviewerMask()
 	prompt := BuildReviewerPrompt(r.Task, r.BaseSHA, r.HeadSHA, docs, earlierFindings(r))
 
+	live := e.openLive(ctx, r, RoleReviewer)
 	out, invokeErr := e.Agents.Invoke(ctx, TurnSpec{
 		Role:                 RoleReviewer,
 		Pin:                  r.Config.Reviewer,
@@ -607,12 +709,17 @@ func (e *Engine) stepReviewing(ctx context.Context, r *Run) error {
 		Mask:                 mask,
 		Timeout:              time.Duration(r.Config.TurnTimeoutSec) * time.Second,
 		RequireKernelSandbox: !r.Config.AllowUnsandboxed,
+		LiveStdout:           live.stdout.writer(),
+		LiveStderr:           live.stderr.writer(),
 	})
 	recordNotChecked(r, out.NotChecked)
+	saveCtx := context.WithoutCancel(ctx)
+	files := e.saveTurn(saveCtx, r, RoleReviewer, prompt, out)
+	e.endLive(saveCtx, r, live, out, files)
 	att := currentAttempt(r)
 	att.Reviewer = &TurnRecord{
 		Vendor: r.Config.Reviewer.Vendor, Model: r.Config.Reviewer.Model, Execution: out.Execution,
-		Transcript: e.saveTurn(context.WithoutCancel(ctx), r, RoleReviewer, prompt, out),
+		Transcript: files,
 	}
 	att.Review = nil // a verdict belongs to the turn that gave it
 	if ctx.Err() != nil {
