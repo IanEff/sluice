@@ -116,7 +116,7 @@ All ran on macOS under Seatbelt with every turn confined. The two runs of 2026-1
 
 An earlier codex-writes run that day was approved by a claude reviewer that could not read the diff. A confined claude reviewer has since been given `git diff`, `git log` and `git show` ([design §7](design.md#what-was-built)), and the finding in the first row refers to the diff. Both 2026-12-19 runs also predate the move of worktrees out of `.git`. The claude writer of 2026-12-21 ran after it and edited without refusal.
 
-Record the OS, backend, role, CLI version and pinned model for every live run. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag.
+Record the OS, backend, role, CLI version and pinned model for every live run. Before closing v0.1, demonstrate a live cross-vendor task including repair on this repository. Paid runs require explicit approval and the `integration` build tag. [testdata/smoke/README.md](../testdata/smoke/README.md) builds the live smoke rounds and a free login check, marks which commands are paid, and says how to read their results.
 
 ## Measuring review quality (C2)
 
